@@ -4,12 +4,6 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User as FirebaseUser,
-} from 'firebase/auth';
 import type {
   Category,
   Customer,
@@ -46,6 +40,7 @@ import {
   deleteEventDoc,
   deleteMenuItemDoc,
   deleteRoleDoc,
+  deleteStaffMemberDoc,
   deleteStaffUserDoc,
   ensureAdminAndWorkspace,
   importWorkspaceSnapshot,
@@ -54,6 +49,7 @@ import {
   saveEventDoc,
   saveMenuItemDoc,
   saveRoleDoc,
+  saveStaffMemberDoc,
   saveStaffUserDoc,
   saveWorkspaceSettings,
   subscribeWorkspaceData,
@@ -61,12 +57,21 @@ import {
   updateCategoryOrdersBatch,
   updateEventStatusDoc,
   updateOrderStatusDoc,
+  updateStaffMemberDoc,
+  getOrderBySlugOrId,
 } from './lib/firestoreRepo';
 import { formatShortDate, getTodayIso } from './utils/format';
+import {
+  buildOrderSlug,
+  doesOrderMatchSlug,
+  extractInvoiceSlugFromLocation,
+} from './utils/invoiceSlug';
+import { extractRouteFromLocation, syncAppUrl } from './utils/appRoutes';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import { ReceiptModal } from './components/ReceiptModal';
 import { InvoiceModal } from './components/InvoiceModal';
+import { PublicInvoicePage } from './components/PublicInvoicePage';
 import { Toast } from './components/Toast';
 import { LoginPage } from './components/LoginPage';
 import { useDialog } from './components/ConfirmDialog';
@@ -130,16 +135,17 @@ function formatNowShort(): string {
 
 export default function App() {
   const { confirm, alert } = useDialog();
-  const [authReady, setAuthReady] = useState(false);
-  const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
-  const [cloudWorkspaceReady, setCloudWorkspaceReady] = useState(false);
-  const [usersSnapshotLoaded, setUsersSnapshotLoaded] = useState(false);
+  const [authReady, setAuthReady] = useState(true);
+  const [cloudWorkspaceReady] = useState(true);
+  const [usersSnapshotLoaded, setUsersSnapshotLoaded] = useState(true);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
   const [loggedInUserId, setLoggedInUserId] = useState<string | null>(() => readSessionUserId());
   const [initialSetupMode, setInitialSetupMode] = useState(false);
 
-  const [activeRoute, setActiveRoute] = useState<RouteKey>('dashboard');
+  const [activeRoute, setActiveRoute] = useState<RouteKey>(
+    () => extractRouteFromLocation() ?? 'dashboard',
+  );
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -155,7 +161,57 @@ export default function App() {
 
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
+  const [publicInvoiceOrderId, setPublicInvoiceOrderId] = useState<string | null>(() =>
+    extractInvoiceSlugFromLocation(),
+  );
+  const [fetchedPublicOrder, setFetchedPublicOrder] = useState<Order | null>(null);
+  const [fetchingPublicOrder, setFetchingPublicOrder] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const navigateRoute = useCallback((route: RouteKey, replace = false) => {
+    setActiveRoute(route);
+    syncAppUrl(`/${route}`, replace);
+  }, []);
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const nextSlug = extractInvoiceSlugFromLocation();
+      setPublicInvoiceOrderId(nextSlug);
+      if (!nextSlug) {
+        setFetchedPublicOrder(null);
+        const nextRoute = extractRouteFromLocation();
+        if (nextRoute) {
+          setActiveRoute(nextRoute);
+        }
+      }
+    };
+    window.addEventListener('hashchange', syncFromLocation);
+    window.addEventListener('popstate', syncFromLocation);
+    return () => {
+      window.removeEventListener('hashchange', syncFromLocation);
+      window.removeEventListener('popstate', syncFromLocation);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!publicInvoiceOrderId) {
+      setFetchedPublicOrder(null);
+      return;
+    }
+    const found = orders.find((o) =>
+      doesOrderMatchSlug(o, publicInvoiceOrderId, settings.invoicePrefix),
+    );
+    if (found) {
+      setFetchedPublicOrder(found);
+      return;
+    }
+    setFetchingPublicOrder(true);
+    getOrderBySlugOrId(publicInvoiceOrderId, settings.invoicePrefix)
+      .then((ord) => {
+        if (ord) setFetchedPublicOrder(ord);
+      })
+      .finally(() => setFetchingPublicOrder(false));
+  }, [publicInvoiceOrderId, orders, settings.invoicePrefix]);
 
   const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'success') => {
     setToast({ id: String(Date.now()), text, tone });
@@ -168,50 +224,12 @@ export default function App() {
   }, [toast]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      if (!user) {
-        setCloudWorkspaceReady(false);
-        setUsersSnapshotLoaded(false);
-        setInitialSetupMode(false);
-        setLoggedInUserId(null);
-        writeSessionUserId(null);
-        setSettings(DEFAULT_CONNECTED_SETTINGS);
-        setCategories([]);
-        setMenuItems([]);
-        setEvents([]);
-        setOrders([]);
-        setRoles([]);
-        setUsers([]);
-        setCustomers([]);
-      }
-      setAuthReady(true);
-    });
-    return unsubscribe;
-  }, []);
-
-  const uid = authUser?.uid || '';
-  const userEmail = authUser?.email || null;
-  const emailVerified = Boolean(authUser?.emailVerified);
-  const hasAuthenticatedUser = Boolean(authReady && uid && emailVerified);
-  const isCloudConnected = Boolean(hasAuthenticatedUser && cloudWorkspaceReady);
-
-  useEffect(() => {
-    if (!hasAuthenticatedUser) {
-      setCloudWorkspaceReady(false);
-      setUsersSnapshotLoaded(false);
-      return;
-    }
-
     let cancelled = false;
     let unsubscribeData: (() => void) | undefined;
 
     (async () => {
       try {
-        await ensureAdminAndWorkspace(uid, userEmail);
-        if (cancelled) return;
-        setCloudWorkspaceReady(true);
-        unsubscribeData = subscribeWorkspaceData(uid, {
+        unsubscribeData = subscribeWorkspaceData({
           onSettings: setSettings,
           onCategories: setCategories,
           onMenuItems: setMenuItems,
@@ -235,7 +253,10 @@ export default function App() {
       cancelled = true;
       if (unsubscribeData) unsubscribeData();
     };
-  }, [hasAuthenticatedUser, uid, userEmail]);
+  }, []);
+
+  const uid = 'sajipos-main';
+  const isCloudConnected = true;
 
   const loggedInUser = useMemo(
     () => (loggedInUserId ? users.find((u) => u.id === loggedInUserId && u.active) || null : null),
@@ -268,12 +289,23 @@ export default function App() {
     return allowed.size > 0 ? allowed : null;
   }, [loggedInUser, loggedInRole]);
 
+  const needsLogin = !loggedInUser && !(initialSetupMode && users.length === 0);
+
   useEffect(() => {
     if (allowedRoutes && !allowedRoutes.has(activeRoute)) {
       const first = MODULE_LIST.find((m) => allowedRoutes.has(m.key))?.key;
-      if (first) setActiveRoute(first);
+      if (first) navigateRoute(first, true);
     }
-  }, [allowedRoutes, activeRoute]);
+  }, [allowedRoutes, activeRoute, navigateRoute]);
+
+  useEffect(() => {
+    if (publicInvoiceOrderId) return;
+    if (needsLogin) {
+      syncAppUrl('/login', true);
+    } else {
+      syncAppUrl(`/${activeRoute}`, true);
+    }
+  }, [publicInvoiceOrderId, needsLogin, activeRoute]);
 
   if (fatalError) {
     throw fatalError;
@@ -321,46 +353,11 @@ export default function App() {
     return false;
   };
 
-  const handleConnectGoogle = async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      showToast('Berhasil terhubung ke database.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('popup-closed-by-user')) {
-        void alert({
-          title: 'Gagal Menghubungkan Akun Google',
-          message: 'Proses masuk dengan akun Google tidak dapat diselesaikan. Silakan coba lagi.',
-          tone: 'warning',
-        });
-      }
-    }
-  };
-
-  const handleDisconnectGoogle = async () => {
-    const confirmed = await confirm({
-      title: 'Putuskan Koneksi Akun Google?',
-      message:
-        'Sesi aplikasi akan ditutup sementara dan Anda perlu menghubungkan akun Google kembali untuk mengakses database.',
-      confirmLabel: 'Ya, Putuskan Koneksi',
-      tone: 'warning',
-    });
-    if (!confirmed) return;
-
-    setCloudWorkspaceReady(false);
-    setUsersSnapshotLoaded(false);
-    setInitialSetupMode(false);
-    setLoggedInUserId(null);
-    writeSessionUserId(null);
-    await signOut(auth);
-    showToast('Koneksi akun Google diputus.', 'info');
-  };
-
   const handleStaffLoginSuccess = (user: UserAccount) => {
     setInitialSetupMode(false);
     setLoggedInUserId(user.id);
     writeSessionUserId(user.id);
-    setActiveRoute('dashboard');
+    navigateRoute(activeRoute);
     void touchStaffUserLastActive(user.id, formatNowShort()).catch(() => undefined);
     showToast(`Selamat datang, ${user.name}.`);
   };
@@ -377,39 +374,44 @@ export default function App() {
     setInitialSetupMode(false);
     setLoggedInUserId(null);
     writeSessionUserId(null);
+    setActiveRoute('dashboard');
+    syncAppUrl('/login');
     showToast('Anda telah keluar dari sesi aplikasi.', 'info');
   };
 
   const handleEnterInitialSetup = () => {
     setInitialSetupMode(true);
-    setActiveRoute('pengaturan-user');
+    navigateRoute('pengaturan-user');
   };
 
-  // Tampilkan loading singkat sementara menunggu snapshot user pertama setelah Google Auth siap
-  if (!authReady || (hasAuthenticatedUser && (!cloudWorkspaceReady || !usersSnapshotLoaded))) {
+
+
+  if (publicInvoiceOrderId) {
+    const activeOrder =
+      fetchedPublicOrder ||
+      orders.find((o) => doesOrderMatchSlug(o, publicInvoiceOrderId, settings.invoicePrefix));
     return (
-      <div className="min-h-screen bg-[#F8F9FA] flex items-center justify-center p-4">
-        <div className="bg-white border border-[#E4E7EC] rounded-xl px-6 py-4 text-[14px] text-[#4B5563]">
-          Memuat data akun dan workspace...
-        </div>
-      </div>
+      <>
+        <PublicInvoicePage
+          order={activeOrder}
+          orderId={publicInvoiceOrderId}
+          loading={fetchingPublicOrder && !activeOrder}
+          settings={settings}
+          events={events}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
     );
   }
 
   // Tampilkan Login Page jika belum login sebagai user dari submenu User (kecuali sedang setup awal saat user masih kosong)
-  const needsLogin = !isCloudConnected || (!loggedInUser && !(initialSetupMode && users.length === 0));
   if (needsLogin) {
     return (
       <>
         <LoginPage
           businessName={settings.businessName}
           businessLogoUrl={settings.logoUrl}
-          authReady={authReady}
-          isCloudConnected={isCloudConnected}
-          cloudUserEmail={authUser?.email}
           users={users}
-          onConnectGoogle={handleConnectGoogle}
-          onDisconnectGoogle={handleDisconnectGoogle}
           onLoginSuccess={handleStaffLoginSuccess}
           onEnterInitialSetup={handleEnterInitialSetup}
         />
@@ -418,16 +420,20 @@ export default function App() {
     );
   }
 
-  const activeUserName =
-    loggedInUser?.name || authUser?.displayName || authUser?.email || 'Setup Awal';
-  const activeUserRole = loggedInUser
-    ? loggedInRole?.name || 'Tanpa Role'
-    : 'Setup Awal User';
+  const activeUserName = loggedInUser?.name || 'Setup Awal';
+  const activeUserRole = loggedInUser ? loggedInRole?.name || 'Tanpa Role' : 'Setup Awal User';
 
   // Orders handlers
   const handleCreateOrder = (order: Order) => {
     if (!requireDatabaseConnection()) return;
-    runFirestoreAction(createOrderDoc(uid, order), `Pesanan ${order.code} disimpan ke database.`);
+    const orderWithSlug: Order = {
+      ...order,
+      slug: order.slug || buildOrderSlug(order, settings.invoicePrefix),
+    };
+    runFirestoreAction(
+      createOrderDoc(uid, orderWithSlug),
+      `Pesanan ${orderWithSlug.code} disimpan ke database.`,
+    );
   };
 
   const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
@@ -591,13 +597,13 @@ export default function App() {
   // Settings handlers
   const handleSaveSettings = (next: GlobalSettings, label = 'Pengaturan disimpan ke database.') => {
     if (!requireDatabaseConnection()) return;
-    runFirestoreAction(saveWorkspaceSettings(uid, next), label);
+    runFirestoreAction(saveWorkspaceSettings(next), label);
   };
 
   const handleUpdateSettingsPatch = (patch: Partial<GlobalSettings>) => {
     if (!requireDatabaseConnection()) return;
     runFirestoreAction(
-      saveWorkspaceSettings(uid, { ...settings, ...patch }),
+      saveWorkspaceSettings({ ...settings, ...patch }),
       'Preferensi tampilan menu diperbarui.',
       'info',
     );
@@ -606,7 +612,7 @@ export default function App() {
   const handleResetDefault = () => {
     if (!requireDatabaseConnection()) return;
     runFirestoreAction(
-      clearAllWorkspaceData(uid),
+      clearAllWorkspaceData(),
       'Seluruh data di database telah dikosongkan ke pengaturan awal.',
       'info',
     );
@@ -776,13 +782,13 @@ export default function App() {
   // Contextual single top-bar action
   const headerAction =
     activeRoute === 'pos' && (!allowedRoutes || allowedRoutes.has('input-pesanan'))
-      ? { label: 'Input Pesanan', onClick: () => setActiveRoute('input-pesanan') }
+      ? { label: 'Input Pesanan', onClick: () => navigateRoute('input-pesanan') }
       : (activeRoute === 'dashboard' ||
           activeRoute === 'rekap-harian' ||
           activeRoute === 'rekap-pesanan' ||
           activeRoute === 'rekap-event') &&
         (!allowedRoutes || allowedRoutes.has('pos'))
-      ? { label: 'Buka POS', onClick: () => setActiveRoute('pos') }
+      ? { label: 'Buka POS', onClick: () => navigateRoute('pos') }
       : undefined;
 
   return (
@@ -791,7 +797,7 @@ export default function App() {
         businessName={settings.businessName}
         businessLogoUrl={settings.logoUrl}
         activeRoute={activeRoute}
-        onNavigate={setActiveRoute}
+        onNavigate={navigateRoute}
         desktopOpen={desktopSidebarOpen}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -799,8 +805,8 @@ export default function App() {
         activeUserRole={activeUserRole}
         isCloudConnected={isCloudConnected}
         allowedRoutes={allowedRoutes}
-        onSignIn={() => void handleConnectGoogle()}
-              onSignOut={() => void handleStaffLogout()}
+        onSignIn={() => {}}
+        onSignOut={() => void handleStaffLogout()}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -818,7 +824,7 @@ export default function App() {
             <DashboardPage
               orders={orders}
               menuItems={menuItems}
-              onNavigate={setActiveRoute}
+              onNavigate={navigateRoute}
               onOpenReceipt={setReceiptOrder}
               onOpenInvoice={setInvoiceOrder}
             />
@@ -848,7 +854,7 @@ export default function App() {
               settings={settings}
               cashierName={activeUserName}
               onCreateOrder={handleCreateOrder}
-              onNavigate={setActiveRoute}
+              onNavigate={navigateRoute}
             />
           )}
 
@@ -890,7 +896,7 @@ export default function App() {
               onSaveItem={handleSaveMenuItem}
               onToggleAvailability={handleToggleMenuAvailability}
               onDeleteItem={(id) => void handleDeleteMenuItem(id)}
-              onNavigate={setActiveRoute}
+              onNavigate={navigateRoute}
             />
           )}
 
@@ -909,7 +915,7 @@ export default function App() {
                 handleSaveSettings(next, 'Pengaturan global berhasil disimpan.')
               }
               onResetDefault={() => void handleResetDefaultWithConfirm()}
-              onNavigate={setActiveRoute}
+              onNavigate={navigateRoute}
             />
           )}
 
@@ -941,7 +947,7 @@ export default function App() {
               }
               onSaveEvent={handleSaveEvent}
               onDeleteEvent={(id) => void handleDeleteEvent(id)}
-              onNavigate={setActiveRoute}
+              onNavigate={navigateRoute}
             />
           )}
 
@@ -965,7 +971,7 @@ export default function App() {
               onToggleCategory={handleToggleCategory}
               onMoveCategory={handleMoveCategory}
               onUpdateSettings={handleUpdateSettingsPatch}
-              onNavigate={setActiveRoute}
+              onNavigate={navigateRoute}
             />
           )}
 
@@ -1004,9 +1010,7 @@ export default function App() {
                 users,
               }}
               isCloudConnected={isCloudConnected}
-              cloudUserEmail={authUser?.email}
-              onConnectGoogle={() => void handleConnectGoogle()}
-              onDisconnectGoogle={() => void handleDisconnectGoogle()}
+              cloudUserEmail={loggedInUser ? `Staf: ${loggedInUser.username}` : null}
               onSaveSettings={(next) =>
                 handleSaveSettings(next, 'Pengaturan database dan storage berhasil disimpan.')
               }

@@ -230,6 +230,7 @@
         "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "passwordHash": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "maxLength": 120 },
         "roleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
@@ -240,6 +241,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "workspaceId", "name", "username", "roleId", "active", "lastActive", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Pemetaan UID autentikasi Firebase staf ke workspace toko yang diizinkan.",
+      "type": "object",
+      "properties": {
+        "authUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authUid", "workspaceId", "staffUserId", "username", "active", "ownerId", "createdAt", "updatedAt"]
     },
     "Admin": {
       "title": "Admin",
@@ -284,6 +301,10 @@
     "/staffUsers/{staffUserId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "Koleksi akun staf operasional."
+    },
+    "/staffMembers/{authUid}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Pemetaan keanggotaan aktif staf untuk akses workspace bersama."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/Admin" },

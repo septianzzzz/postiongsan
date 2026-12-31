@@ -397,13 +397,13 @@ export function PengaturanDatabasePage({
                   <div className="min-w-0">
                     <p className="text-[13px] font-medium text-[#111827]">
                       {isCloudConnected
-                        ? `Sinkronisasi Cloud Firestore aktif (${cloudUserEmail || 'Akun Google'})`
+                        ? `Sinkronisasi Cloud Firestore aktif${cloudUserEmail ? ` (${cloudUserEmail})` : ''}`
                         : 'Sinkronisasi Cloud Firestore belum aktif'}
                     </p>
                     <p className="text-[12px] text-[#6B7280] mt-0.5">
                       {isCloudConnected
-                        ? 'Data pelanggan, user, menu, dan pesanan langsung tersimpan ke database Firestore.'
-                        : 'Hubungkan akun Google Anda agar seluruh data yang dibuat langsung masuk dan tersimpan di database Firestore.'}
+                        ? 'Data pelanggan, user, menu, dan pesanan tersinkron otomatis ke database Firestore.'
+                        : 'Masuk dengan akun staf atau akun Pemilik (Google) agar data langsung tersimpan di database Firestore.'}
                     </p>
                   </div>
                   {isCloudConnected ? (

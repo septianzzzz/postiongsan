@@ -36,6 +36,7 @@ import type {
   UserAccount,
 } from '../types';
 import { getTodayIso } from '../utils/format';
+import { doesOrderMatchSlug, slugify } from '../utils/invoiceSlug';
 
 export interface WorkspaceSnapshotData {
   settings: GlobalSettings;
@@ -117,41 +118,104 @@ function extractSettingsFromDoc(data: DocumentData | undefined): GlobalSettings 
   } as GlobalSettings);
 }
 
-export async function ensureAdminAndWorkspace(uid: string, email: string | null) {
-  const wsPath = `workspaces/${uid}`;
+export const STORE_WORKSPACE_ID = 'sajipos-main';
+
+export interface WorkspaceAccessResult {
+  ok: boolean;
+  reason?: 'not-registered' | 'inactive' | 'workspace-missing';
+}
+
+export async function ensureAdminAndWorkspace(
+  uid: string,
+  email: string | null,
+  isGoogleAdmin: boolean,
+): Promise<WorkspaceAccessResult> {
+  const wsPath = `workspaces/${STORE_WORKSPACE_ID}`;
   try {
-    if (email === 'septian76an@gmail.com') {
-      const adminRef = doc(db, 'admins', uid);
-      const adminSnap = await getDoc(adminRef);
-      if (!adminSnap.exists()) {
-        await setDoc(adminRef, {
-          email,
-          createdAt: serverTimestamp(),
-        });
+    if (isGoogleAdmin) {
+      if (email === 'septian76an@gmail.com') {
+        const adminRef = doc(db, 'admins', uid);
+        const adminSnap = await getDoc(adminRef);
+        if (!adminSnap.exists()) {
+          await setDoc(adminRef, {
+            email,
+            createdAt: serverTimestamp(),
+          });
+        }
       }
+
+      const mainWsRef = doc(db, 'workspaces', STORE_WORKSPACE_ID);
+      const mainWsSnap = await getDoc(mainWsRef);
+      if (!mainWsSnap.exists()) {
+        // Cek apakah ada workspace lama berbasis Google UID untuk dimigrasikan ke workspace bersama
+        const legacyWsRef = doc(db, 'workspaces', uid);
+        const legacyWsSnap = await getDoc(legacyWsRef);
+        const initialData = legacyWsSnap.exists()
+          ? extractSettingsFromDoc(legacyWsSnap.data())
+          : sanitizeSettingsPayload(buildDefaultWorkspaceSettings());
+
+        await setDoc(
+          mainWsRef,
+          stripUndefined({
+            ownerId: uid,
+            ...initialData,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+
+        if (legacyWsSnap.exists()) {
+          const collectionsToMigrate = [
+            'roles',
+            'categories',
+            'menuItems',
+            'customers',
+            'events',
+            'orders',
+            'staffUsers',
+          ];
+          for (const colName of collectionsToMigrate) {
+            const legacySnap = await getDocs(
+              query(collection(db, colName), where('ownerId', '==', uid), limit(500)),
+            );
+            if (legacySnap.empty) continue;
+            const batch = writeBatch(db);
+            legacySnap.docs.forEach((d) => {
+              if (d.data().workspaceId !== STORE_WORKSPACE_ID) {
+                batch.update(d.ref, {
+                  workspaceId: STORE_WORKSPACE_ID,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            });
+            await batch.commit();
+          }
+        }
+      }
+      return { ok: true };
     }
 
-    const wsRef = doc(db, 'workspaces', uid);
-    const wsSnap = await getDoc(wsRef);
-    if (!wsSnap.exists()) {
-      const defaults = sanitizeSettingsPayload(buildDefaultWorkspaceSettings());
-      await setDoc(
-        wsRef,
-        stripUndefined({
-          ownerId: uid,
-          ...defaults,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-      );
+    // Untuk akun staf yang login langsung dengan username & password
+    const memberSnap = await getDoc(doc(db, 'staffMembers', uid));
+    if (!memberSnap.exists()) {
+      return { ok: false, reason: 'not-registered' };
     }
+    const memberData = memberSnap.data();
+    if (!memberData.active || memberData.workspaceId !== STORE_WORKSPACE_ID) {
+      return { ok: false, reason: 'inactive' };
+    }
+
+    const mainWsSnap = await getDoc(doc(db, 'workspaces', STORE_WORKSPACE_ID));
+    if (!mainWsSnap.exists()) {
+      return { ok: false, reason: 'workspace-missing' };
+    }
+    return { ok: true };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, wsPath);
   }
 }
 
 export function subscribeWorkspaceData(
-  uid: string,
   callbacks: {
     onSettings: (settings: GlobalSettings) => void;
     onCategories: (items: Category[]) => void;
@@ -167,11 +231,11 @@ export function subscribeWorkspaceData(
 
   unsubscribers.push(
     onSnapshot(
-      doc(db, 'workspaces', uid),
+      doc(db, 'workspaces', STORE_WORKSPACE_ID),
       (snap) => {
         callbacks.onSettings(extractSettingsFromDoc(snap.data()));
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `workspaces/${uid}`),
+      (err) => handleFirestoreError(err, OperationType.GET, `workspaces/${STORE_WORKSPACE_ID}`),
     ),
   );
 
@@ -181,7 +245,11 @@ export function subscribeWorkspaceData(
     mapper: (data: DocumentData) => T,
     setter: (items: T[]) => void,
   ) => {
-    const q = query(collection(db, colName), where('ownerId', '==', uid), limit(maxDocs));
+    const q = query(
+      collection(db, colName),
+      where('workspaceId', '==', STORE_WORKSPACE_ID),
+      limit(maxDocs),
+    );
     unsubscribers.push(
       onSnapshot(
         q,
@@ -251,39 +319,7 @@ export function subscribeWorkspaceData(
     callbacks.onEvents,
   );
 
-  watchCollection<Order>(
-    'orders',
-    300,
-    (d) => ({
-      id: String(d.id),
-      code: String(d.code || ''),
-      date: String(d.date || getTodayIso()),
-      time: String(d.time || '00:00'),
-      orderType: d.orderType || 'dine_in',
-      customerName: String(d.customerName || ''),
-      customerPhone: typeof d.customerPhone === 'string' ? d.customerPhone : undefined,
-      tableNumber: typeof d.tableNumber === 'string' ? d.tableNumber : undefined,
-      pickupNote: typeof d.pickupNote === 'string' ? d.pickupNote : undefined,
-      eventId: typeof d.eventId === 'string' && d.eventId ? d.eventId : undefined,
-      items: Array.isArray(d.items) ? d.items : [],
-      subtotal: Number(d.subtotal || 0),
-      discount: Number(d.discount || 0),
-      taxAmount: Number(d.taxAmount || 0),
-      serviceCharge: Number(d.serviceCharge || 0),
-      shippingFee: typeof d.shippingFee === 'number' ? d.shippingFee : undefined,
-      total: Number(d.total || 0),
-      paymentMethod: d.paymentMethod || 'Tunai',
-      paymentType: d.paymentType,
-      partialPaymentAmount:
-        typeof d.partialPaymentAmount === 'number' ? d.partialPaymentAmount : undefined,
-      amountPaid: typeof d.amountPaid === 'number' ? d.amountPaid : undefined,
-      change: typeof d.change === 'number' ? d.change : undefined,
-      status: (d.status as OrderStatus) || 'Menunggu',
-      cashierName: String(d.cashierName || ''),
-      note: typeof d.note === 'string' ? d.note : undefined,
-    }),
-    callbacks.onOrders,
-  );
+  watchCollection<Order>('orders', 300, mapOrderDoc, callbacks.onOrders);
 
   watchCollection<RoleDefinition>(
     'roles',
@@ -305,6 +341,7 @@ export function subscribeWorkspaceData(
       id: String(d.id),
       name: String(d.name || ''),
       username: String(d.username || d.email || ''),
+      authUid: typeof d.authUid === 'string' && d.authUid ? d.authUid : undefined,
       passwordHash: typeof d.passwordHash === 'string' && d.passwordHash ? d.passwordHash : undefined,
       email: typeof d.email === 'string' && d.email ? d.email : undefined,
       roleId: String(d.roleId || ''),
@@ -320,12 +357,12 @@ export function subscribeWorkspaceData(
   };
 }
 
-export async function saveWorkspaceSettings(uid: string, next: GlobalSettings) {
-  const path = `workspaces/${uid}`;
+export async function saveWorkspaceSettings(next: GlobalSettings) {
+  const path = `workspaces/${STORE_WORKSPACE_ID}`;
   const clean = sanitizeSettingsPayload(next);
   try {
     await updateDoc(
-      doc(db, 'workspaces', uid),
+      doc(db, 'workspaces', STORE_WORKSPACE_ID),
       stripUndefined({
         ...clean,
         updatedAt: serverTimestamp(),
@@ -343,7 +380,7 @@ export async function saveCategoryDoc(uid: string, category: Category, isNew: bo
       await setDoc(doc(db, 'categories', category.id), {
         id: category.id,
         ownerId: uid,
-        workspaceId: uid,
+        workspaceId: STORE_WORKSPACE_ID,
         name: clampText(category.name, 100),
         description: clampText(category.description, 300),
         active: Boolean(category.active),
@@ -405,7 +442,7 @@ export async function saveMenuItemDoc(uid: string, item: MenuItem, isNew: boolea
       await setDoc(doc(db, 'menuItems', item.id), {
         id: item.id,
         ownerId: uid,
-        workspaceId: uid,
+        workspaceId: STORE_WORKSPACE_ID,
         ...base,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -437,7 +474,7 @@ export async function saveCustomerDoc(uid: string, customer: Customer, isNew: bo
       await setDoc(doc(db, 'customers', customer.id), {
         id: customer.id,
         ownerId: uid,
-        workspaceId: uid,
+        workspaceId: STORE_WORKSPACE_ID,
         name: clampText(customer.name, 120),
         phone: clampText(customer.phone, 40),
         address: clampText(customer.address, 400),
@@ -483,7 +520,7 @@ export async function saveEventDoc(uid: string, event: EventRecord, isNew: boole
       await setDoc(doc(db, 'events', event.id), {
         id: event.id,
         ownerId: uid,
-        workspaceId: uid,
+        workspaceId: STORE_WORKSPACE_ID,
         ...base,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -535,8 +572,9 @@ function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
   return stripUndefined({
     id: order.id,
     ownerId: uid,
-    workspaceId: uid,
+    workspaceId: STORE_WORKSPACE_ID,
     code: clampText(order.code, 40),
+    slug: order.slug ? clampText(slugify(order.slug), 120) : undefined,
     date: order.date || getTodayIso(),
     time: order.time || '00:00',
     orderType: order.orderType,
@@ -606,7 +644,7 @@ export async function saveRoleDoc(uid: string, role: RoleDefinition, isNew: bool
         stripUndefined({
           id: role.id,
           ownerId: uid,
-          workspaceId: uid,
+          workspaceId: STORE_WORKSPACE_ID,
           name: clampText(role.name, 100),
           description: clampText(role.description, 300),
           isSystem: role.isSystem,
@@ -669,6 +707,7 @@ export async function saveStaffUserDoc(uid: string, user: UserAccount, isNew: bo
   const base = stripUndefined({
     name: clampText(user.name, 120),
     username: clampText(user.username || user.email || '', 80),
+    authUid: user.authUid ? clampText(user.authUid, 128) : undefined,
     passwordHash: user.passwordHash ? clampText(user.passwordHash, 128) : undefined,
     email: user.email ? clampText(user.email, 120) : undefined,
     roleId: clampText(user.roleId, 128),
@@ -681,7 +720,7 @@ export async function saveStaffUserDoc(uid: string, user: UserAccount, isNew: bo
       await setDoc(doc(db, 'staffUsers', user.id), {
         id: user.id,
         ownerId: uid,
-        workspaceId: uid,
+        workspaceId: STORE_WORKSPACE_ID,
         ...base,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -694,6 +733,52 @@ export async function saveStaffUserDoc(uid: string, user: UserAccount, isNew: bo
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function saveStaffMemberDoc(ownerUid: string, user: UserAccount, authUid: string) {
+  const path = `staffMembers/${authUid}`;
+  try {
+    await setDoc(doc(db, 'staffMembers', authUid), {
+      authUid,
+      workspaceId: STORE_WORKSPACE_ID,
+      staffUserId: user.id,
+      username: clampText(user.username || user.email || '', 80),
+      active: Boolean(user.active),
+      ownerId: ownerUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateStaffMemberDoc(
+  authUid: string,
+  updates: { username?: string; active?: boolean },
+) {
+  const path = `staffMembers/${authUid}`;
+  try {
+    await updateDoc(
+      doc(db, 'staffMembers', authUid),
+      stripUndefined({
+        username: updates.username ? clampText(updates.username, 80) : undefined,
+        active: typeof updates.active === 'boolean' ? updates.active : undefined,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStaffMemberDoc(authUid: string) {
+  const path = `staffMembers/${authUid}`;
+  try {
+    await deleteDoc(doc(db, 'staffMembers', authUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -718,7 +803,7 @@ export async function deleteStaffUserDoc(userId: string) {
   }
 }
 
-export async function clearAllWorkspaceData(uid: string) {
+export async function clearAllWorkspaceData() {
   const collections = [
     'orders',
     'menuItems',
@@ -727,18 +812,19 @@ export async function clearAllWorkspaceData(uid: string) {
     'events',
     'staffUsers',
     'roles',
+    'staffMembers',
   ];
   try {
+    await saveWorkspaceSettings(buildDefaultWorkspaceSettings());
     for (const colName of collections) {
       const snap = await getDocs(
-        query(collection(db, colName), where('ownerId', '==', uid), limit(500)),
+        query(collection(db, colName), where('workspaceId', '==', STORE_WORKSPACE_ID), limit(500)),
       );
       if (snap.empty) continue;
       const batch = writeBatch(db);
       snap.docs.forEach((d) => batch.delete(d.ref));
       await batch.commit();
     }
-    await saveWorkspaceSettings(uid, buildDefaultWorkspaceSettings());
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'workspaces');
   }
@@ -750,7 +836,7 @@ export async function importWorkspaceSnapshot(
 ) {
   try {
     if (payload.settings) {
-      await saveWorkspaceSettings(uid, payload.settings);
+      await saveWorkspaceSettings(payload.settings);
     }
     if (payload.categories) {
       for (const cat of payload.categories) {
@@ -791,3 +877,89 @@ export async function importWorkspaceSnapshot(
     handleFirestoreError(error, OperationType.WRITE, 'workspaces');
   }
 }
+
+function mapOrderDoc(d: DocumentData): Order {
+  return {
+    id: String(d.id),
+    code: String(d.code || ''),
+    slug: typeof d.slug === 'string' && d.slug ? d.slug : undefined,
+    date: String(d.date || getTodayIso()),
+    time: String(d.time || '00:00'),
+    orderType: d.orderType || 'dine_in',
+    customerName: String(d.customerName || ''),
+    customerPhone: typeof d.customerPhone === 'string' ? d.customerPhone : undefined,
+    tableNumber: typeof d.tableNumber === 'string' ? d.tableNumber : undefined,
+    pickupNote: typeof d.pickupNote === 'string' ? d.pickupNote : undefined,
+    eventId: typeof d.eventId === 'string' && d.eventId ? d.eventId : undefined,
+    items: Array.isArray(d.items) ? d.items : [],
+    subtotal: Number(d.subtotal || 0),
+    discount: Number(d.discount || 0),
+    taxAmount: Number(d.taxAmount || 0),
+    serviceCharge: Number(d.serviceCharge || 0),
+    shippingFee: typeof d.shippingFee === 'number' ? d.shippingFee : undefined,
+    total: Number(d.total || 0),
+    paymentMethod: d.paymentMethod || 'Tunai',
+    paymentType: d.paymentType,
+    partialPaymentAmount: typeof d.partialPaymentAmount === 'number' ? d.partialPaymentAmount : undefined,
+    amountPaid: typeof d.amountPaid === 'number' ? d.amountPaid : undefined,
+    change: typeof d.change === 'number' ? d.change : undefined,
+    status: (d.status as OrderStatus) || 'Menunggu',
+    cashierName: String(d.cashierName || ''),
+    note: typeof d.note === 'string' ? d.note : undefined,
+  };
+}
+
+export async function getOrderById(orderId: string): Promise<Order | null> {
+  try {
+    const snap = await getDoc(doc(db, 'orders', orderId));
+    if (!snap.exists()) return null;
+    return mapOrderDoc(snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function getOrderBySlugOrId(
+  slugOrId: string,
+  invoicePrefix: string,
+): Promise<Order | null> {
+  const clean = slugOrId.trim();
+  if (!clean) return null;
+
+  try {
+    const directSnap = await getDoc(doc(db, 'orders', clean));
+    if (directSnap.exists()) {
+      return mapOrderDoc(directSnap.data());
+    }
+
+    const normalized = slugify(clean);
+    if (normalized) {
+      const slugSnap = await getDocs(
+        query(
+          collection(db, 'orders'),
+          where('workspaceId', '==', STORE_WORKSPACE_ID),
+          where('slug', '==', normalized),
+          limit(1),
+        ),
+      );
+      if (!slugSnap.empty) {
+        return mapOrderDoc(slugSnap.docs[0].data());
+      }
+    }
+
+    const allSnap = await getDocs(
+      query(collection(db, 'orders'), where('workspaceId', '==', STORE_WORKSPACE_ID), limit(300)),
+    );
+    for (const d of allSnap.docs) {
+      const ord = mapOrderDoc(d.data());
+      if (doesOrderMatchSlug(ord, clean, invoicePrefix)) {
+        return ord;
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+

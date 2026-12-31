@@ -59,6 +59,7 @@ export interface OrderItem {
 export interface Order {
   id: string;
   code: string;
+  slug?: string;
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   orderType: OrderType;
@@ -159,6 +160,7 @@ export interface UserAccount {
   id: string;
   name: string;
   username: string;
+  authUid?: string;
   passwordHash?: string;
   email?: string;
   roleId: string;

@@ -6,12 +6,7 @@ import { hashPassword } from '../utils/auth';
 interface LoginPageProps {
   businessName: string;
   businessLogoUrl?: string;
-  authReady: boolean;
-  isCloudConnected: boolean;
-  cloudUserEmail?: string | null;
   users: UserAccount[];
-  onConnectGoogle: () => Promise<void>;
-  onDisconnectGoogle: () => Promise<void>;
   onLoginSuccess: (user: UserAccount) => void;
   onEnterInitialSetup: () => void;
 }
@@ -19,12 +14,7 @@ interface LoginPageProps {
 export function LoginPage({
   businessName,
   businessLogoUrl,
-  authReady,
-  isCloudConnected,
-  cloudUserEmail,
   users,
-  onConnectGoogle,
-  onDisconnectGoogle,
   onLoginSuccess,
   onEnterInitialSetup,
 }: LoginPageProps) {
@@ -32,24 +22,13 @@ export function LoginPage({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [errorText, setErrorText] = useState('');
-
-  const handleGoogleConnect = async () => {
-    setErrorText('');
-    setConnectingGoogle(true);
-    try {
-      await onConnectGoogle();
-    } finally {
-      setConnectingGoogle(false);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorText('');
 
-    const cleanUsername = username.trim();
+    const cleanUsername = username.trim().toLowerCase();
     if (!cleanUsername || !password) {
       setErrorText('Mohon isi username dan password.');
       return;
@@ -58,7 +37,8 @@ export function LoginPage({
     setSubmitting(true);
     try {
       const target = users.find(
-        (u) => (u.username || u.email || '').toLowerCase() === cleanUsername.toLowerCase(),
+        (u) =>
+          (u.username || u.email || '').trim().toLowerCase() === cleanUsername,
       );
 
       if (!target) {
@@ -83,6 +63,8 @@ export function LoginPage({
       }
 
       onLoginSuccess(target);
+    } catch {
+      setErrorText('Terjadi kendala saat proses masuk. Silakan coba lagi.');
     } finally {
       setSubmitting(false);
     }
@@ -109,33 +91,15 @@ export function LoginPage({
           </div>
         </div>
 
-        {!authReady ? (
-          <p className="text-[13.5px] text-[#6B7280] py-4">Memuat koneksi database...</p>
-        ) : !isCloudConnected ? (
-          <div className="space-y-4">
-            <p className="text-[13.5px] text-[#4B5563] leading-relaxed">
-              Hubungkan akun Google terlebih dahulu untuk memuat daftar akun dari database Cloud
-              Firestore.
-            </p>
-            <button
-              type="button"
-              disabled={connectingGoogle}
-              onClick={() => void handleGoogleConnect()}
-              className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#0F5132] hover:bg-[#0B3E26] disabled:opacity-60 text-white text-[14px] font-semibold transition-colors cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>{connectingGoogle ? 'Menghubungkan...' : 'Hubungkan Akun Google'}</span>
-            </button>
-          </div>
-        ) : users.length === 0 ? (
+        {users.length === 0 ? (
           <div className="space-y-4">
             <div className="p-4 rounded-lg bg-[#F8F9FA] border border-[#E4E7EC] space-y-1.5">
               <p className="text-[13.5px] font-semibold text-[#111827]">
                 Belum Ada Akun User Terdaftar
               </p>
               <p className="text-[12.5px] text-[#6B7280] leading-relaxed">
-                Data user di submenu <strong>Pengaturan &gt; User</strong> masih kosong. Masuk
-                untuk membuat akun user pertama Anda terlebih dahulu.
+                Data user di submenu <strong>Pengaturan &gt; User</strong> masih kosong. Buat akun
+                user pertama Anda terlebih dahulu.
               </p>
             </div>
             <button
@@ -207,7 +171,7 @@ export function LoginPage({
             {errorText && (
               <div
                 role="alert"
-                className="px-3.5 py-2.5 rounded-lg bg-[#FFF1F2] border border-[#FECDD3] text-[13px] font-medium text-[#BE123C]"
+                className="px-3.5 py-2.5 rounded-lg bg-[#FFF1F2] border border-[#FECDD3] text-[13px] font-medium text-[#BE123C] leading-relaxed"
               >
                 {errorText}
               </div>
@@ -222,19 +186,6 @@ export function LoginPage({
               <span>{submitting ? 'Memeriksa...' : 'Masuk'}</span>
             </button>
           </form>
-        )}
-
-        {isCloudConnected && cloudUserEmail && (
-          <div className="pt-4 border-t border-[#F2F4F7] flex items-center justify-between gap-2 text-[12px] text-[#6B7280]">
-            <span className="truncate">Database: {cloudUserEmail}</span>
-            <button
-              type="button"
-              onClick={() => void onDisconnectGoogle()}
-              className="text-[#4B5563] hover:text-[#111827] underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Ganti akun
-            </button>
-          </div>
         )}
       </div>
     </div>

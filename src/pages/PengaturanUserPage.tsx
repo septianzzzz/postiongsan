@@ -69,11 +69,23 @@ export function PengaturanUserPage({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError('');
+
     const cleanName = name.trim();
-    const cleanUsername = username.trim().replace(/\s+/g, '');
+    const cleanUsername = username.trim().toLowerCase();
 
     if (!cleanName || !cleanUsername) {
       setFormError('Nama lengkap dan username wajib diisi.');
+      return;
+    }
+
+    const duplicateUsername = users.some(
+      (u) =>
+        u.id !== editing?.id &&
+        (u.username || u.email || '').trim().toLowerCase() === cleanUsername,
+    );
+    if (duplicateUsername) {
+      setFormError('Username sudah digunakan oleh user lain.');
       return;
     }
 
@@ -96,10 +108,11 @@ export function PengaturanUserPage({
       name: cleanName,
       username: cleanUsername,
       ...(passwordHash ? { passwordHash } : {}),
-      roleId,
+      roleId: roleId || roles[0]?.id || '',
       active,
       lastActive: editing ? editing.lastActive : 'Belum pernah masuk',
     };
+
     onSaveUser(saved, !editing);
     setModalOpen(false);
   };
