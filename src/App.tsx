@@ -1,0 +1,1045 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import type {
+  Category,
+  Customer,
+  EventRecord,
+  EventStatus,
+  GlobalSettings,
+  MenuItem,
+  Order,
+  OrderStatus,
+  PermissionAction,
+  RoleDefinition,
+  RouteKey,
+  ToastMessage,
+  UserAccount,
+} from './types';
+import {
+  INITIAL_CATEGORIES,
+  INITIAL_CUSTOMERS,
+  INITIAL_EVENTS,
+  INITIAL_MENU_ITEMS,
+  INITIAL_ORDERS,
+  INITIAL_ROLES,
+  INITIAL_SETTINGS,
+  INITIAL_USERS,
+  MODULE_LIST,
+} from './data/mockData';
+import { auth, firebaseAppletConfig, googleProvider } from './firebase';
+import {
+  applyPermissionToggle,
+  clearAllWorkspaceData,
+  createOrderDoc,
+  deleteCategoryDoc,
+  deleteCustomerDoc,
+  deleteEventDoc,
+  deleteMenuItemDoc,
+  deleteRoleDoc,
+  deleteStaffUserDoc,
+  ensureAdminAndWorkspace,
+  importWorkspaceSnapshot,
+  saveCategoryDoc,
+  saveCustomerDoc,
+  saveEventDoc,
+  saveMenuItemDoc,
+  saveRoleDoc,
+  saveStaffUserDoc,
+  saveWorkspaceSettings,
+  subscribeWorkspaceData,
+  touchStaffUserLastActive,
+  updateCategoryOrdersBatch,
+  updateEventStatusDoc,
+  updateOrderStatusDoc,
+} from './lib/firestoreRepo';
+import { formatShortDate, getTodayIso } from './utils/format';
+import { Sidebar } from './components/Sidebar';
+import { TopHeader } from './components/TopHeader';
+import { ReceiptModal } from './components/ReceiptModal';
+import { InvoiceModal } from './components/InvoiceModal';
+import { Toast } from './components/Toast';
+import { LoginPage } from './components/LoginPage';
+import { useDialog } from './components/ConfirmDialog';
+import { DashboardPage } from './pages/DashboardPage';
+import { PointOfSalePage } from './pages/PointOfSalePage';
+import { InputPesananPage } from './pages/InputPesananPage';
+import { RekapHarianPage } from './pages/RekapHarianPage';
+import { RekapEventPage } from './pages/RekapEventPage';
+import { RekapPesananPage } from './pages/RekapPesananPage';
+import { MenuMakananPage } from './pages/MenuMakananPage';
+import { PelangganPage } from './pages/PelangganPage';
+import { PengaturanGlobalPage } from './pages/PengaturanGlobalPage';
+import { PengaturanPosPage } from './pages/PengaturanPosPage';
+import { PengaturanPesananPage } from './pages/PengaturanPesananPage';
+import { PengaturanEventPage } from './pages/PengaturanEventPage';
+import { PengaturanInvoicePage } from './pages/PengaturanInvoicePage';
+import { PengaturanMenuPage } from './pages/PengaturanMenuPage';
+import { PengaturanUserPage } from './pages/PengaturanUserPage';
+import { PengaturanRolePage } from './pages/PengaturanRolePage';
+import {
+  PengaturanDatabasePage,
+  type AppDataSnapshot,
+} from './pages/PengaturanDatabasePage';
+
+const DEFAULT_CONNECTED_SETTINGS: GlobalSettings = {
+  ...INITIAL_SETTINGS,
+  databaseMode: 'eksternal',
+  databaseProvider: 'Cloud Firestore',
+  databaseHost: firebaseAppletConfig.projectId,
+  databaseName: firebaseAppletConfig.firestoreDatabaseId,
+};
+
+const STAFF_SESSION_KEY = 'sajipos_staff_user_id';
+
+function readSessionUserId(): string | null {
+  try {
+    return window.sessionStorage.getItem(STAFF_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionUserId(userId: string | null) {
+  try {
+    if (userId) {
+      window.sessionStorage.setItem(STAFF_SESSION_KEY, userId);
+    } else {
+      window.sessionStorage.removeItem(STAFF_SESSION_KEY);
+    }
+  } catch {
+    // Abaikan error sessionStorage
+  }
+}
+
+function formatNowShort(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${formatShortDate(getTodayIso())}, ${hh}:${mm}`;
+}
+
+export default function App() {
+  const { confirm, alert } = useDialog();
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
+  const [cloudWorkspaceReady, setCloudWorkspaceReady] = useState(false);
+  const [usersSnapshotLoaded, setUsersSnapshotLoaded] = useState(false);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  const [loggedInUserId, setLoggedInUserId] = useState<string | null>(() => readSessionUserId());
+  const [initialSetupMode, setInitialSetupMode] = useState(false);
+
+  const [activeRoute, setActiveRoute] = useState<RouteKey>('dashboard');
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Seluruh data disinkronkan langsung dengan Cloud Firestore
+  const [settings, setSettings] = useState<GlobalSettings>(DEFAULT_CONNECTED_SETTINGS);
+  const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(INITIAL_MENU_ITEMS);
+  const [events, setEvents] = useState<EventRecord[]>(INITIAL_EVENTS);
+  const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
+  const [roles, setRoles] = useState<RoleDefinition[]>(INITIAL_ROLES);
+  const [users, setUsers] = useState<UserAccount[]>(INITIAL_USERS);
+  const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
+
+  const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
+  const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'success') => {
+    setToast({ id: String(Date.now()), text, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      if (!user) {
+        setCloudWorkspaceReady(false);
+        setUsersSnapshotLoaded(false);
+        setInitialSetupMode(false);
+        setLoggedInUserId(null);
+        writeSessionUserId(null);
+        setSettings(DEFAULT_CONNECTED_SETTINGS);
+        setCategories([]);
+        setMenuItems([]);
+        setEvents([]);
+        setOrders([]);
+        setRoles([]);
+        setUsers([]);
+        setCustomers([]);
+      }
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  const uid = authUser?.uid || '';
+  const userEmail = authUser?.email || null;
+  const emailVerified = Boolean(authUser?.emailVerified);
+  const hasAuthenticatedUser = Boolean(authReady && uid && emailVerified);
+  const isCloudConnected = Boolean(hasAuthenticatedUser && cloudWorkspaceReady);
+
+  useEffect(() => {
+    if (!hasAuthenticatedUser) {
+      setCloudWorkspaceReady(false);
+      setUsersSnapshotLoaded(false);
+      return;
+    }
+
+    let cancelled = false;
+    let unsubscribeData: (() => void) | undefined;
+
+    (async () => {
+      try {
+        await ensureAdminAndWorkspace(uid, userEmail);
+        if (cancelled) return;
+        setCloudWorkspaceReady(true);
+        unsubscribeData = subscribeWorkspaceData(uid, {
+          onSettings: setSettings,
+          onCategories: setCategories,
+          onMenuItems: setMenuItems,
+          onCustomers: setCustomers,
+          onEvents: setEvents,
+          onOrders: setOrders,
+          onRoles: setRoles,
+          onUsers: (list) => {
+            setUsers(list);
+            setUsersSnapshotLoaded(true);
+          },
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeData) unsubscribeData();
+    };
+  }, [hasAuthenticatedUser, uid, userEmail]);
+
+  const loggedInUser = useMemo(
+    () => (loggedInUserId ? users.find((u) => u.id === loggedInUserId && u.active) || null : null),
+    [loggedInUserId, users],
+  );
+
+  // Jika akun user yang sedang login dihapus atau dinonaktifkan, keluarkan sesi otomatis
+  useEffect(() => {
+    if (!usersSnapshotLoaded || !loggedInUserId) return;
+    const stillValid = users.some((u) => u.id === loggedInUserId && u.active);
+    if (!stillValid) {
+      setLoggedInUserId(null);
+      writeSessionUserId(null);
+    }
+  }, [usersSnapshotLoaded, loggedInUserId, users]);
+
+  const loggedInRole = useMemo(
+    () => (loggedInUser ? roles.find((r) => r.id === loggedInUser.roleId) || null : null),
+    [loggedInUser, roles],
+  );
+
+  const allowedRoutes = useMemo<Set<RouteKey> | null>(() => {
+    if (!loggedInUser || !loggedInRole) return null;
+    const allowed = new Set<RouteKey>();
+    for (const mod of MODULE_LIST) {
+      if (loggedInRole.permissions[mod.key]?.view) {
+        allowed.add(mod.key);
+      }
+    }
+    return allowed.size > 0 ? allowed : null;
+  }, [loggedInUser, loggedInRole]);
+
+  useEffect(() => {
+    if (allowedRoutes && !allowedRoutes.has(activeRoute)) {
+      const first = MODULE_LIST.find((m) => allowedRoutes.has(m.key))?.key;
+      if (first) setActiveRoute(first);
+    }
+  }, [allowedRoutes, activeRoute]);
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  const runFirestoreAction = (
+    task: Promise<void>,
+    successMessage?: string,
+    tone: ToastMessage['tone'] = 'success',
+  ) => {
+    task
+      .then(() => {
+        if (successMessage) showToast(successMessage, tone);
+      })
+      .catch((err) => {
+        const errorObj = err instanceof Error ? err : new Error(String(err));
+        if (
+          errorObj.message.includes('Missing or insufficient permissions') ||
+          errorObj.message.includes('"operationType"')
+        ) {
+          setFatalError(errorObj);
+        } else if (errorObj.message.includes('Quota exceeded')) {
+          void alert({
+            title: 'Kuota Database Tercapai',
+            message: 'Kuota harian Firestore tercapai. Silakan coba lagi besok.',
+            tone: 'warning',
+          });
+        } else {
+          void alert({
+            title: 'Gagal Menyimpan Perubahan',
+            message: 'Terjadi kendala saat menyimpan perubahan ke database. Silakan coba lagi.',
+            tone: 'warning',
+          });
+        }
+      });
+  };
+
+  const requireDatabaseConnection = (): boolean => {
+    if (isCloudConnected) return true;
+    void alert({
+      title: 'Database Belum Terhubung',
+      message: 'Hubungkan akun Google terlebih dahulu agar data dapat disimpan ke database.',
+      tone: 'warning',
+    });
+    return false;
+  };
+
+  const handleConnectGoogle = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Berhasil terhubung ke database.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('popup-closed-by-user')) {
+        void alert({
+          title: 'Gagal Menghubungkan Akun Google',
+          message: 'Proses masuk dengan akun Google tidak dapat diselesaikan. Silakan coba lagi.',
+          tone: 'warning',
+        });
+      }
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    const confirmed = await confirm({
+      title: 'Putuskan Koneksi Akun Google?',
+      message:
+        'Sesi aplikasi akan ditutup sementara dan Anda perlu menghubungkan akun Google kembali untuk mengakses database.',
+      confirmLabel: 'Ya, Putuskan Koneksi',
+      tone: 'warning',
+    });
+    if (!confirmed) return;
+
+    setCloudWorkspaceReady(false);
+    setUsersSnapshotLoaded(false);
+    setInitialSetupMode(false);
+    setLoggedInUserId(null);
+    writeSessionUserId(null);
+    await signOut(auth);
+    showToast('Koneksi akun Google diputus.', 'info');
+  };
+
+  const handleStaffLoginSuccess = (user: UserAccount) => {
+    setInitialSetupMode(false);
+    setLoggedInUserId(user.id);
+    writeSessionUserId(user.id);
+    setActiveRoute('dashboard');
+    void touchStaffUserLastActive(user.id, formatNowShort()).catch(() => undefined);
+    showToast(`Selamat datang, ${user.name}.`);
+  };
+
+  const handleStaffLogout = async () => {
+    const confirmed = await confirm({
+      title: 'Keluar dari Aplikasi?',
+      message: 'Anda akan keluar dari sesi akun staf dan kembali ke halaman login.',
+      confirmLabel: 'Ya, Keluar',
+      tone: 'primary',
+    });
+    if (!confirmed) return;
+
+    setInitialSetupMode(false);
+    setLoggedInUserId(null);
+    writeSessionUserId(null);
+    showToast('Anda telah keluar dari sesi aplikasi.', 'info');
+  };
+
+  const handleEnterInitialSetup = () => {
+    setInitialSetupMode(true);
+    setActiveRoute('pengaturan-user');
+  };
+
+  // Tampilkan loading singkat sementara menunggu snapshot user pertama setelah Google Auth siap
+  if (!authReady || (hasAuthenticatedUser && (!cloudWorkspaceReady || !usersSnapshotLoaded))) {
+    return (
+      <div className="min-h-screen bg-[#F8F9FA] flex items-center justify-center p-4">
+        <div className="bg-white border border-[#E4E7EC] rounded-xl px-6 py-4 text-[14px] text-[#4B5563]">
+          Memuat data akun dan workspace...
+        </div>
+      </div>
+    );
+  }
+
+  // Tampilkan Login Page jika belum login sebagai user dari submenu User (kecuali sedang setup awal saat user masih kosong)
+  const needsLogin = !isCloudConnected || (!loggedInUser && !(initialSetupMode && users.length === 0));
+  if (needsLogin) {
+    return (
+      <>
+        <LoginPage
+          businessName={settings.businessName}
+          businessLogoUrl={settings.logoUrl}
+          authReady={authReady}
+          isCloudConnected={isCloudConnected}
+          cloudUserEmail={authUser?.email}
+          users={users}
+          onConnectGoogle={handleConnectGoogle}
+          onDisconnectGoogle={handleDisconnectGoogle}
+          onLoginSuccess={handleStaffLoginSuccess}
+          onEnterInitialSetup={handleEnterInitialSetup}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  const activeUserName =
+    loggedInUser?.name || authUser?.displayName || authUser?.email || 'Setup Awal';
+  const activeUserRole = loggedInUser
+    ? loggedInRole?.name || 'Tanpa Role'
+    : 'Setup Awal User';
+
+  // Orders handlers
+  const handleCreateOrder = (order: Order) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(createOrderDoc(uid, order), `Pesanan ${order.code} disimpan ke database.`);
+  };
+
+  const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      updateOrderStatusDoc(orderId, status),
+      `Status pesanan diperbarui menjadi ${status}.`,
+      'info',
+    );
+  };
+
+  // Events handlers
+  const handleCreateEvent = (event: EventRecord) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(saveEventDoc(uid, event, true), `Event "${event.name}" disimpan ke database.`);
+  };
+
+  const handleUpdateEventStatus = (eventId: string, status: EventStatus) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      updateEventStatusDoc(eventId, status),
+      `Status event diperbarui menjadi ${status}.`,
+      'info',
+    );
+  };
+
+  const handleSaveEvent = (event: EventRecord, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveEventDoc(uid, event, isNew),
+      isNew ? `Event "${event.name}" disimpan ke database.` : `Event "${event.name}" diperbarui.`,
+    );
+  };
+
+  const handleDeleteEvent = async (eventId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const linked = orders.some((o) => o.eventId === eventId);
+    if (linked) {
+      await alert({
+        title: 'Event Tidak Dapat Dihapus',
+        message: 'Event ini masih memiliki pesanan terkait dan tidak dapat dihapus.',
+        tone: 'warning',
+      });
+      return;
+    }
+    const target = events.find((e) => e.id === eventId);
+    const confirmed = await confirm({
+      title: 'Hapus Event?',
+      message: 'Data event yang dihapus tidak dapat dikembalikan lagi.',
+      detail: target ? target.name : undefined,
+      confirmLabel: 'Ya, Hapus Event',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteEventDoc(eventId),
+      target ? `Event "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Menu items handlers
+  const handleSaveMenuItem = (item: MenuItem, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveMenuItemDoc(uid, item, isNew),
+      isNew
+        ? `Menu "${item.name}" disimpan ke database.`
+        : `Perubahan menu "${item.name}" disimpan.`,
+    );
+  };
+
+  const handleToggleMenuAvailability = (itemId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = menuItems.find((m) => m.id === itemId);
+    if (!target) return;
+    runFirestoreAction(saveMenuItemDoc(uid, { ...target, available: !target.available }, false));
+  };
+
+  const handleDeleteMenuItem = async (itemId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = menuItems.find((m) => m.id === itemId);
+    const confirmed = await confirm({
+      title: 'Hapus Menu Makanan?',
+      message: 'Menu ini akan dihapus permanen dari daftar menu dan kasir POS.',
+      detail: target ? `${target.name} (${target.code})` : undefined,
+      confirmLabel: 'Ya, Hapus Menu',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteMenuItemDoc(itemId),
+      target ? `Menu "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Category handlers
+  const handleSaveCategory = (category: Category, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveCategoryDoc(uid, category, isNew),
+      isNew
+        ? `Kategori "${category.name}" disimpan ke database.`
+        : `Kategori "${category.name}" diperbarui.`,
+    );
+  };
+
+  const handleToggleCategory = (categoryId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = categories.find((c) => c.id === categoryId);
+    if (!target) return;
+    runFirestoreAction(saveCategoryDoc(uid, { ...target, active: !target.active }, false));
+  };
+
+  const handleDeleteCategory = async (categoryId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const inUse = menuItems.some((m) => m.categoryId === categoryId);
+    if (inUse) {
+      await alert({
+        title: 'Kategori Tidak Dapat Dihapus',
+        message:
+          'Kategori masih digunakan oleh menu makanan. Ubah kategori menu tersebut terlebih dahulu.',
+        tone: 'warning',
+      });
+      return;
+    }
+    const target = categories.find((c) => c.id === categoryId);
+    const confirmed = await confirm({
+      title: 'Hapus Kategori Menu?',
+      message: 'Kategori yang dihapus tidak akan muncul lagi pada daftar filter menu.',
+      detail: target ? target.name : undefined,
+      confirmLabel: 'Ya, Hapus Kategori',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteCategoryDoc(categoryId),
+      target ? `Kategori "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  const handleMoveCategory = (categoryId: string, direction: 'up' | 'down') => {
+    if (!requireDatabaseConnection()) return;
+    const sorted = [...categories].sort((a, b) => a.sortOrder - b.sortOrder);
+    const index = sorted.findIndex((c) => c.id === categoryId);
+    const swapIndex = direction === 'up' ? index - 1 : index + 1;
+    if (index < 0 || swapIndex < 0 || swapIndex >= sorted.length) return;
+    const next = [...sorted];
+    const temp = next[index];
+    next[index] = next[swapIndex];
+    next[swapIndex] = temp;
+    const reordered = next.map((c, i) => ({ ...c, sortOrder: i + 1 }));
+    runFirestoreAction(updateCategoryOrdersBatch(reordered));
+  };
+
+  // Settings handlers
+  const handleSaveSettings = (next: GlobalSettings, label = 'Pengaturan disimpan ke database.') => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(saveWorkspaceSettings(uid, next), label);
+  };
+
+  const handleUpdateSettingsPatch = (patch: Partial<GlobalSettings>) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveWorkspaceSettings(uid, { ...settings, ...patch }),
+      'Preferensi tampilan menu diperbarui.',
+      'info',
+    );
+  };
+
+  const handleResetDefault = () => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      clearAllWorkspaceData(uid),
+      'Seluruh data di database telah dikosongkan ke pengaturan awal.',
+      'info',
+    );
+  };
+
+  const handleResetDefaultWithConfirm = async () => {
+    if (!requireDatabaseConnection()) return;
+    const confirmed = await confirm({
+      title: 'Reset Pengaturan & Kosongkan Data?',
+      message:
+        'Tindakan ini akan menghapus seluruh data pesanan, menu, kategori, pelanggan, event, user, dan role serta mengembalikan pengaturan ke kondisi awal.',
+      confirmLabel: 'Ya, Reset Semua',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    handleResetDefault();
+  };
+
+  const handleImportData = (payload: Partial<AppDataSnapshot>) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      importWorkspaceSnapshot(uid, payload),
+      'Data backup JSON berhasil diimpor ke database.',
+    );
+  };
+
+  // Customers handlers
+  const handleSaveCustomer = (customer: Customer, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveCustomerDoc(uid, customer, isNew),
+      isNew
+        ? `Pelanggan "${customer.name}" disimpan ke database.`
+        : `Data pelanggan "${customer.name}" diperbarui.`,
+    );
+  };
+
+  const handleDeleteCustomer = async (customerId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = customers.find((c) => c.id === customerId);
+    const confirmed = await confirm({
+      title: 'Hapus Data Pelanggan?',
+      message: 'Data pelanggan yang dihapus tidak akan muncul pada daftar pelanggan lagi.',
+      detail: target ? target.name : undefined,
+      confirmLabel: 'Ya, Hapus Pelanggan',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteCustomerDoc(customerId),
+      target ? `Pelanggan "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Users handlers
+  const handleSaveUser = (user: UserAccount, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    const creatingFirstUserInSetup = isNew && initialSetupMode && users.length === 0;
+    runFirestoreAction(
+      saveStaffUserDoc(uid, user, isNew).then(() => {
+        if (creatingFirstUserInSetup && user.active) {
+          setInitialSetupMode(false);
+          setLoggedInUserId(user.id);
+          writeSessionUserId(user.id);
+        }
+      }),
+      isNew
+        ? `User "${user.name}" berhasil disimpan ke database.`
+        : `Data user "${user.name}" diperbarui.`,
+    );
+  };
+
+  const handleToggleUser = (userId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = users.find((u) => u.id === userId);
+    if (!target) return;
+    runFirestoreAction(saveStaffUserDoc(uid, { ...target, active: !target.active }, false));
+  };
+
+  const handleDeleteUser = async (userId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = users.find((u) => u.id === userId);
+    const isSelf = userId === loggedInUserId;
+    const confirmed = await confirm({
+      title: 'Hapus Akun User?',
+      message: isSelf
+        ? 'Akun ini sedang digunakan untuk masuk sekarang. Setelah dihapus, sesi Anda akan keluar otomatis.'
+        : 'Akun user ini akan dihapus permanen dan tidak bisa digunakan untuk masuk lagi.',
+      detail: target ? `${target.name} (${target.username || target.email || '-'})` : undefined,
+      confirmLabel: 'Ya, Hapus User',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteStaffUserDoc(userId),
+      target ? `User "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Roles handlers
+  const handleCreateRole = (name: string, description: string): RoleDefinition => {
+    const emptyPerms = Object.fromEntries(
+      MODULE_LIST.map((m) => [m.key, { view: m.key === 'pos', create: false, edit: false, delete: false }]),
+    ) as RoleDefinition['permissions'];
+    const created: RoleDefinition = {
+      id: `role-${Date.now()}`,
+      name,
+      description: description || 'Role kustom untuk kebutuhan operasional.',
+      permissions: emptyPerms,
+    };
+    if (!requireDatabaseConnection()) return created;
+    runFirestoreAction(saveRoleDoc(uid, created, true), `Role "${name}" disimpan ke database.`);
+    return created;
+  };
+
+  const handleUpdateRoleMeta = (roleId: string, name: string, description: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = roles.find((r) => r.id === roleId);
+    if (!target) return;
+    runFirestoreAction(saveRoleDoc(uid, { ...target, name, description }, false));
+  };
+
+  const handleTogglePermission = (
+    roleId: string,
+    moduleKey: RouteKey,
+    action: PermissionAction,
+  ) => {
+    if (!requireDatabaseConnection()) return;
+    const target = roles.find((r) => r.id === roleId);
+    if (!target) return;
+    const updated = applyPermissionToggle(target, moduleKey, action);
+    runFirestoreAction(saveRoleDoc(uid, updated, false));
+  };
+
+  const handleDeleteRole = async (roleId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const inUse = users.some((u) => u.roleId === roleId);
+    if (inUse) {
+      await alert({
+        title: 'Role Tidak Dapat Dihapus',
+        message: 'Role masih digunakan oleh user. Ubah role user tersebut terlebih dahulu.',
+        tone: 'warning',
+      });
+      return;
+    }
+    const target = roles.find((r) => r.id === roleId);
+    const confirmed = await confirm({
+      title: 'Hapus Role User?',
+      message: 'Role beserta pengaturan hak aksesnya akan dihapus dari database.',
+      detail: target ? target.name : undefined,
+      confirmLabel: 'Ya, Hapus Role',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteRoleDoc(roleId),
+      target ? `Role "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Contextual single top-bar action
+  const headerAction =
+    activeRoute === 'pos' && (!allowedRoutes || allowedRoutes.has('input-pesanan'))
+      ? { label: 'Input Pesanan', onClick: () => setActiveRoute('input-pesanan') }
+      : (activeRoute === 'dashboard' ||
+          activeRoute === 'rekap-harian' ||
+          activeRoute === 'rekap-pesanan' ||
+          activeRoute === 'rekap-event') &&
+        (!allowedRoutes || allowedRoutes.has('pos'))
+      ? { label: 'Buka POS', onClick: () => setActiveRoute('pos') }
+      : undefined;
+
+  return (
+    <div className="min-h-screen flex bg-[#F8F9FA] text-[#111827]">
+      <Sidebar
+        businessName={settings.businessName}
+        businessLogoUrl={settings.logoUrl}
+        activeRoute={activeRoute}
+        onNavigate={setActiveRoute}
+        desktopOpen={desktopSidebarOpen}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        activeUserName={activeUserName}
+        activeUserRole={activeUserRole}
+        isCloudConnected={isCloudConnected}
+        allowedRoutes={allowedRoutes}
+        onSignIn={() => void handleConnectGoogle()}
+              onSignOut={() => void handleStaffLogout()}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopHeader
+          activeRoute={activeRoute}
+          desktopSidebarOpen={desktopSidebarOpen}
+          onToggleDesktopSidebar={() => setDesktopSidebarOpen((prev) => !prev)}
+          onOpenMobile={() => setMobileMenuOpen(true)}
+          actionLabel={headerAction?.label}
+          onAction={headerAction?.onClick}
+        />
+
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 w-full max-w-[1440px] mx-auto">
+          {activeRoute === 'dashboard' && (
+            <DashboardPage
+              orders={orders}
+              menuItems={menuItems}
+              onNavigate={setActiveRoute}
+              onOpenReceipt={setReceiptOrder}
+              onOpenInvoice={setInvoiceOrder}
+            />
+          )}
+
+          {activeRoute === 'pos' && (
+            <PointOfSalePage
+              categories={categories}
+              menuItems={menuItems}
+              events={events}
+              customers={customers}
+              ordersCount={orders.length}
+              settings={settings}
+              cashierName={activeUserName}
+              onCreateOrder={handleCreateOrder}
+              onOpenReceipt={setReceiptOrder}
+            />
+          )}
+
+          {activeRoute === 'input-pesanan' && (
+            <InputPesananPage
+              menuItems={menuItems}
+              categories={categories}
+              events={events}
+              customers={customers}
+              ordersCount={orders.length}
+              settings={settings}
+              cashierName={activeUserName}
+              onCreateOrder={handleCreateOrder}
+              onNavigate={setActiveRoute}
+            />
+          )}
+
+          {activeRoute === 'rekap-harian' && (
+            <RekapHarianPage
+              orders={orders}
+              onOpenReceipt={setReceiptOrder}
+              onOpenInvoice={setInvoiceOrder}
+            />
+          )}
+
+          {activeRoute === 'rekap-event' && (
+            <RekapEventPage
+              events={events}
+              orders={orders}
+              settings={settings}
+              onCreateEvent={handleCreateEvent}
+              onUpdateEventStatus={handleUpdateEventStatus}
+              onOpenReceipt={setReceiptOrder}
+              onOpenInvoice={setInvoiceOrder}
+            />
+          )}
+
+          {activeRoute === 'rekap-pesanan' && (
+            <RekapPesananPage
+              orders={orders}
+              events={events}
+              onUpdateStatus={handleUpdateOrderStatus}
+              onOpenReceipt={setReceiptOrder}
+              onOpenInvoice={setInvoiceOrder}
+            />
+          )}
+
+          {activeRoute === 'menu-makanan' && (
+            <MenuMakananPage
+              categories={categories}
+              menuItems={menuItems}
+              settings={settings}
+              onSaveItem={handleSaveMenuItem}
+              onToggleAvailability={handleToggleMenuAvailability}
+              onDeleteItem={(id) => void handleDeleteMenuItem(id)}
+              onNavigate={setActiveRoute}
+            />
+          )}
+
+          {activeRoute === 'pelanggan' && (
+            <PelangganPage
+              customers={customers}
+              onSaveCustomer={handleSaveCustomer}
+              onDeleteCustomer={(id) => void handleDeleteCustomer(id)}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-global' && (
+            <PengaturanGlobalPage
+              settings={settings}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan global berhasil disimpan.')
+              }
+              onResetDefault={() => void handleResetDefaultWithConfirm()}
+              onNavigate={setActiveRoute}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-pos' && (
+            <PengaturanPosPage
+              settings={settings}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan Point of Sale berhasil disimpan.')
+              }
+            />
+          )}
+
+          {activeRoute === 'pengaturan-pesanan' && (
+            <PengaturanPesananPage
+              settings={settings}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan pesanan berhasil disimpan.')
+              }
+            />
+          )}
+
+          {activeRoute === 'pengaturan-event' && (
+            <PengaturanEventPage
+              settings={settings}
+              events={events}
+              orders={orders}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan event berhasil disimpan.')
+              }
+              onSaveEvent={handleSaveEvent}
+              onDeleteEvent={(id) => void handleDeleteEvent(id)}
+              onNavigate={setActiveRoute}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-invoice' && (
+            <PengaturanInvoicePage
+              settings={settings}
+              activeUserName={activeUserName}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan invoice berhasil disimpan.')
+              }
+            />
+          )}
+
+          {activeRoute === 'pengaturan-menu' && (
+            <PengaturanMenuPage
+              categories={categories}
+              menuItems={menuItems}
+              settings={settings}
+              onSaveCategory={handleSaveCategory}
+              onDeleteCategory={(id) => void handleDeleteCategory(id)}
+              onToggleCategory={handleToggleCategory}
+              onMoveCategory={handleMoveCategory}
+              onUpdateSettings={handleUpdateSettingsPatch}
+              onNavigate={setActiveRoute}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-user' && (
+            <PengaturanUserPage
+              users={users}
+              roles={roles}
+              onSaveUser={handleSaveUser}
+              onToggleUser={handleToggleUser}
+              onDeleteUser={(id) => void handleDeleteUser(id)}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-role' && (
+            <PengaturanRolePage
+              roles={roles}
+              users={users}
+              onCreateRole={handleCreateRole}
+              onUpdateRoleMeta={handleUpdateRoleMeta}
+              onTogglePermission={handleTogglePermission}
+              onDeleteRole={(id) => void handleDeleteRole(id)}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-database' && (
+            <PengaturanDatabasePage
+              settings={settings}
+              dataSnapshot={{
+                settings,
+                categories,
+                menuItems,
+                events,
+                orders,
+                customers,
+                roles,
+                users,
+              }}
+              isCloudConnected={isCloudConnected}
+              cloudUserEmail={authUser?.email}
+              onConnectGoogle={() => void handleConnectGoogle()}
+              onDisconnectGoogle={() => void handleDisconnectGoogle()}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan database dan storage berhasil disimpan.')
+              }
+              onImportData={handleImportData}
+              onResetDefault={handleResetDefault}
+            />
+          )}
+        </main>
+      </div>
+
+      <ReceiptModal
+        order={receiptOrder}
+        settings={settings}
+        events={events}
+        onClose={() => setReceiptOrder(null)}
+        onSwitchToInvoice={(order) => {
+          setReceiptOrder(null);
+          setInvoiceOrder(order);
+        }}
+      />
+
+      <InvoiceModal
+        order={invoiceOrder}
+        settings={settings}
+        events={events}
+        onClose={() => setInvoiceOrder(null)}
+        onSwitchToReceipt={(order) => {
+          setInvoiceOrder(null);
+          setReceiptOrder(order);
+        }}
+      />
+
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
+    </div>
+  );
+}

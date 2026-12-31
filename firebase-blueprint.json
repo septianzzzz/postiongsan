@@ -1,0 +1,293 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Pengaturan usaha, POS, pesanan, event, invoice, database, dan storage milik pemilik akun.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "logoUrl": { "type": "string", "maxLength": 450000 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "receiptFooter": { "type": "string", "maxLength": 250 },
+        "currency": { "type": "string", "enum": ["IDR"] },
+        "taxPercent": { "type": "number" },
+        "serviceChargePercent": { "type": "number" },
+        "orderCodePrefix": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "defaultOrderType": { "type": "string", "enum": ["dine_in", "take_away", "antar"] },
+        "autoPrintReceipt": { "type": "boolean" },
+        "showUnavailableInPos": { "type": "boolean" },
+        "showPhotosInMenu": { "type": "boolean" },
+        "defaultMenuSort": { "type": "string", "enum": ["name", "price_asc", "price_desc"] },
+        "enabledPaymentMethods": { "type": "array" },
+        "defaultOrderStatus": { "type": "string", "enum": ["Menunggu", "Diproses", "Selesai", "Dibatalkan"] },
+        "requireTableForDineIn": { "type": "boolean" },
+        "requirePhoneInOrder": { "type": "boolean" },
+        "enableEventLinking": { "type": "boolean" },
+        "allowDiscountInPos": { "type": "boolean" },
+        "defaultEventTargetOrders": { "type": "number" },
+        "defaultEventStatus": { "type": "string", "enum": ["Terjadwal", "Berlangsung", "Selesai"] },
+        "requireEventLocation": { "type": "boolean" },
+        "showCompletedEventsInDropdown": { "type": "boolean" },
+        "orderInputCodePrefix": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "eventOrderCodePrefix": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "invoicePrefix": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "invoiceBankName": { "type": "string", "maxLength": 80 },
+        "invoiceBankAccount": { "type": "string", "maxLength": 60 },
+        "invoiceBankHolder": { "type": "string", "maxLength": 100 },
+        "invoiceTerms": { "type": "string", "maxLength": 500 },
+        "invoiceShowLogo": { "type": "boolean" },
+        "invoiceShowTax": { "type": "boolean" },
+        "invoiceShowBankInfo": { "type": "boolean" },
+        "invoiceShowSignature": { "type": "boolean" },
+        "databaseMode": { "type": "string", "enum": ["memori", "eksternal"] },
+        "databaseProvider": { "type": "string", "maxLength": 60 },
+        "databaseHost": { "type": "string", "maxLength": 200 },
+        "databaseName": { "type": "string", "maxLength": 120 },
+        "autoBackupEnabled": { "type": "boolean" },
+        "autoBackupInterval": { "type": "string", "enum": ["harian", "mingguan", "bulanan"] },
+        "storageProvider": { "type": "string", "enum": ["lokal", "object_storage"] },
+        "storageBucketName": { "type": "string", "maxLength": 120 },
+        "storageBaseUrl": { "type": "string", "maxLength": 300 },
+        "storageMaxFileSizeMb": { "type": "number" },
+        "storageAllowedFormats": { "type": "array" },
+        "storageAutoCompress": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "businessName",
+        "currency",
+        "taxPercent",
+        "serviceChargePercent",
+        "orderCodePrefix",
+        "defaultOrderType",
+        "enabledPaymentMethods",
+        "defaultOrderStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Kategori menu makanan atau minuman.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "name", "description", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Item produk menu makanan/minuman.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "price": { "type": "number" },
+        "description": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "available": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "code", "name", "categoryId", "price", "description", "available", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Data pelanggan untuk transaksi dan autocomplete pesanan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 400 },
+        "createdDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "name", "phone", "address", "createdDate", "createdAt", "updatedAt"]
+    },
+    "EventRecord": {
+      "title": "EventRecord",
+      "description": "Catatan event atau bazar yang dapat dikaitkan ke pesanan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "location": { "type": "string", "maxLength": 200 },
+        "organizer": { "type": "string", "maxLength": 120 },
+        "targetOrders": { "type": "number" },
+        "status": { "type": "string", "enum": ["Terjadwal", "Berlangsung", "Selesai"] },
+        "description": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "name", "date", "location", "organizer", "targetOrders", "status", "description", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Transaksi pesanan POS dan input pesanan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "time": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "orderType": { "type": "string", "enum": ["dine_in", "take_away", "antar"] },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "tableNumber": { "type": "string", "maxLength": 40 },
+        "pickupNote": { "type": "string", "maxLength": 400 },
+        "eventId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "serviceCharge": { "type": "number" },
+        "shippingFee": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Tunai", "QRIS", "Transfer Bank", "Kartu Debit"] },
+        "paymentType": { "type": "string", "enum": ["lunas", "sebagian"] },
+        "partialPaymentAmount": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "change": { "type": "number" },
+        "status": { "type": "string", "enum": ["Menunggu", "Diproses", "Selesai", "Dibatalkan"] },
+        "cashierName": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "workspaceId",
+        "code",
+        "date",
+        "time",
+        "orderType",
+        "customerName",
+        "items",
+        "subtotal",
+        "discount",
+        "taxAmount",
+        "serviceCharge",
+        "total",
+        "paymentMethod",
+        "status",
+        "cashierName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoleDefinition": {
+      "title": "RoleDefinition",
+      "description": "Definisi role user dan matriks izin akses per modul.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "isSystem": { "type": "boolean" },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "name", "description", "permissions", "createdAt", "updatedAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Akun staf kasir/penginput pesanan pada workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 120 },
+        "roleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "outlet": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "lastActive": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "name", "username", "roleId", "active", "lastActive", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Daftar UID administrator aplikasi.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Konfigurasi workspace dan pengaturan global milik pemilik akun."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Koleksi kategori menu makanan."
+    },
+    "/menuItems/{menuItemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Koleksi produk menu makanan."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Koleksi data pelanggan."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/EventRecord" },
+      "description": "Koleksi event atau bazar."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Koleksi transaksi pesanan."
+    },
+    "/roles/{roleId}": {
+      "schema": { "$ref": "#/entities/RoleDefinition" },
+      "description": "Koleksi definisi role user."
+    },
+    "/staffUsers/{staffUserId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Koleksi akun staf operasional."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Koleksi administrator sistem."
+    }
+  }
+}

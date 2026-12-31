@@ -1,0 +1,793 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type DocumentData,
+} from 'firebase/firestore';
+import { INITIAL_SETTINGS, MODULE_LIST } from '../data/mockData';
+import {
+  OperationType,
+  db,
+  firebaseAppletConfig,
+  handleFirestoreError,
+} from '../firebase';
+import type {
+  Category,
+  Customer,
+  EventRecord,
+  EventStatus,
+  GlobalSettings,
+  MenuItem,
+  Order,
+  OrderStatus,
+  PermissionAction,
+  RoleDefinition,
+  RouteKey,
+  UserAccount,
+} from '../types';
+import { getTodayIso } from '../utils/format';
+
+export interface WorkspaceSnapshotData {
+  settings: GlobalSettings;
+  categories: Category[];
+  menuItems: MenuItem[];
+  events: EventRecord[];
+  orders: Order[];
+  customers: Customer[];
+  roles: RoleDefinition[];
+  users: UserAccount[];
+}
+
+function clampText(value: string | undefined, maxLen: number): string {
+  return (value || '').slice(0, maxLen);
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
+}
+
+function sanitizeSettingsPayload(next: GlobalSettings): GlobalSettings {
+  return {
+    ...INITIAL_SETTINGS,
+    ...next,
+    businessName: clampText(next.businessName.trim() || 'SajiPOS', 100),
+    logoUrl: next.logoUrl ? clampText(next.logoUrl, 450000) : undefined,
+    tagline: clampText(next.tagline, 200),
+    address: clampText(next.address, 300),
+    phone: clampText(next.phone, 40),
+    email: clampText(next.email, 120),
+    receiptFooter: clampText(next.receiptFooter, 250),
+    currency: 'IDR',
+    taxPercent: Math.max(0, Math.min(100, Number(next.taxPercent) || 0)),
+    serviceChargePercent: Math.max(0, Math.min(100, Number(next.serviceChargePercent) || 0)),
+    orderCodePrefix: clampText(next.orderCodePrefix.trim() || 'ORD', 10),
+    enabledPaymentMethods:
+      next.enabledPaymentMethods?.length > 0
+        ? next.enabledPaymentMethods.slice(0, 4)
+        : INITIAL_SETTINGS.enabledPaymentMethods,
+    defaultEventTargetOrders: Math.max(
+      0,
+      Math.min(100000, Number(next.defaultEventTargetOrders) || 0),
+    ),
+    orderInputCodePrefix: clampText(next.orderInputCodePrefix.trim() || 'PSN', 10),
+    eventOrderCodePrefix: clampText(next.eventOrderCodePrefix.trim() || 'EVT', 10),
+    invoicePrefix: clampText(next.invoicePrefix.trim() || 'INV', 10),
+    invoiceBankName: clampText(next.invoiceBankName, 80),
+    invoiceBankAccount: clampText(next.invoiceBankAccount, 60),
+    invoiceBankHolder: clampText(next.invoiceBankHolder, 100),
+    invoiceTerms: clampText(next.invoiceTerms, 500),
+    databaseProvider: clampText(next.databaseProvider, 60),
+    databaseHost: clampText(next.databaseHost, 200),
+    databaseName: clampText(next.databaseName, 120),
+    storageBucketName: clampText(next.storageBucketName, 120),
+    storageBaseUrl: clampText(next.storageBaseUrl, 300),
+    storageMaxFileSizeMb: Math.max(1, Math.min(20, Number(next.storageMaxFileSizeMb) || 2)),
+    storageAllowedFormats:
+      next.storageAllowedFormats?.length > 0
+        ? next.storageAllowedFormats.slice(0, 4)
+        : INITIAL_SETTINGS.storageAllowedFormats,
+  };
+}
+
+function buildDefaultWorkspaceSettings(): GlobalSettings {
+  return {
+    ...INITIAL_SETTINGS,
+    databaseMode: 'eksternal',
+    databaseProvider: 'Cloud Firestore',
+    databaseHost: firebaseAppletConfig.projectId,
+    databaseName: firebaseAppletConfig.firestoreDatabaseId,
+  };
+}
+
+function extractSettingsFromDoc(data: DocumentData | undefined): GlobalSettings {
+  if (!data) return buildDefaultWorkspaceSettings();
+  return sanitizeSettingsPayload({
+    ...buildDefaultWorkspaceSettings(),
+    ...data,
+  } as GlobalSettings);
+}
+
+export async function ensureAdminAndWorkspace(uid: string, email: string | null) {
+  const wsPath = `workspaces/${uid}`;
+  try {
+    if (email === 'septian76an@gmail.com') {
+      const adminRef = doc(db, 'admins', uid);
+      const adminSnap = await getDoc(adminRef);
+      if (!adminSnap.exists()) {
+        await setDoc(adminRef, {
+          email,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+
+    const wsRef = doc(db, 'workspaces', uid);
+    const wsSnap = await getDoc(wsRef);
+    if (!wsSnap.exists()) {
+      const defaults = sanitizeSettingsPayload(buildDefaultWorkspaceSettings());
+      await setDoc(
+        wsRef,
+        stripUndefined({
+          ownerId: uid,
+          ...defaults,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, wsPath);
+  }
+}
+
+export function subscribeWorkspaceData(
+  uid: string,
+  callbacks: {
+    onSettings: (settings: GlobalSettings) => void;
+    onCategories: (items: Category[]) => void;
+    onMenuItems: (items: MenuItem[]) => void;
+    onCustomers: (items: Customer[]) => void;
+    onEvents: (items: EventRecord[]) => void;
+    onOrders: (items: Order[]) => void;
+    onRoles: (items: RoleDefinition[]) => void;
+    onUsers: (items: UserAccount[]) => void;
+  },
+): () => void {
+  const unsubscribers: Array<() => void> = [];
+
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'workspaces', uid),
+      (snap) => {
+        callbacks.onSettings(extractSettingsFromDoc(snap.data()));
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `workspaces/${uid}`),
+    ),
+  );
+
+  const watchCollection = <T>(
+    colName: string,
+    maxDocs: number,
+    mapper: (data: DocumentData) => T,
+    setter: (items: T[]) => void,
+  ) => {
+    const q = query(collection(db, colName), where('ownerId', '==', uid), limit(maxDocs));
+    unsubscribers.push(
+      onSnapshot(
+        q,
+        (snap) => {
+          setter(snap.docs.map((d) => mapper(d.data())));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, colName),
+      ),
+    );
+  };
+
+  watchCollection<Category>(
+    'categories',
+    100,
+    (d) => ({
+      id: String(d.id),
+      name: String(d.name || ''),
+      description: String(d.description || ''),
+      active: Boolean(d.active),
+      sortOrder: Number(d.sortOrder || 0),
+    }),
+    callbacks.onCategories,
+  );
+
+  watchCollection<MenuItem>(
+    'menuItems',
+    300,
+    (d) => ({
+      id: String(d.id),
+      code: String(d.code || ''),
+      name: String(d.name || ''),
+      categoryId: String(d.categoryId || ''),
+      price: Number(d.price || 0),
+      description: String(d.description || ''),
+      imageUrl: typeof d.imageUrl === 'string' && d.imageUrl ? d.imageUrl : undefined,
+      available: Boolean(d.available),
+    }),
+    callbacks.onMenuItems,
+  );
+
+  watchCollection<Customer>(
+    'customers',
+    500,
+    (d) => ({
+      id: String(d.id),
+      name: String(d.name || ''),
+      phone: String(d.phone || ''),
+      address: String(d.address || ''),
+      createdAt: String(d.createdDate || getTodayIso()),
+    }),
+    callbacks.onCustomers,
+  );
+
+  watchCollection<EventRecord>(
+    'events',
+    200,
+    (d) => ({
+      id: String(d.id),
+      name: String(d.name || ''),
+      date: String(d.date || getTodayIso()),
+      location: String(d.location || ''),
+      organizer: String(d.organizer || ''),
+      targetOrders: Number(d.targetOrders || 0),
+      status: (d.status as EventStatus) || 'Terjadwal',
+      description: String(d.description || ''),
+    }),
+    callbacks.onEvents,
+  );
+
+  watchCollection<Order>(
+    'orders',
+    300,
+    (d) => ({
+      id: String(d.id),
+      code: String(d.code || ''),
+      date: String(d.date || getTodayIso()),
+      time: String(d.time || '00:00'),
+      orderType: d.orderType || 'dine_in',
+      customerName: String(d.customerName || ''),
+      customerPhone: typeof d.customerPhone === 'string' ? d.customerPhone : undefined,
+      tableNumber: typeof d.tableNumber === 'string' ? d.tableNumber : undefined,
+      pickupNote: typeof d.pickupNote === 'string' ? d.pickupNote : undefined,
+      eventId: typeof d.eventId === 'string' && d.eventId ? d.eventId : undefined,
+      items: Array.isArray(d.items) ? d.items : [],
+      subtotal: Number(d.subtotal || 0),
+      discount: Number(d.discount || 0),
+      taxAmount: Number(d.taxAmount || 0),
+      serviceCharge: Number(d.serviceCharge || 0),
+      shippingFee: typeof d.shippingFee === 'number' ? d.shippingFee : undefined,
+      total: Number(d.total || 0),
+      paymentMethod: d.paymentMethod || 'Tunai',
+      paymentType: d.paymentType,
+      partialPaymentAmount:
+        typeof d.partialPaymentAmount === 'number' ? d.partialPaymentAmount : undefined,
+      amountPaid: typeof d.amountPaid === 'number' ? d.amountPaid : undefined,
+      change: typeof d.change === 'number' ? d.change : undefined,
+      status: (d.status as OrderStatus) || 'Menunggu',
+      cashierName: String(d.cashierName || ''),
+      note: typeof d.note === 'string' ? d.note : undefined,
+    }),
+    callbacks.onOrders,
+  );
+
+  watchCollection<RoleDefinition>(
+    'roles',
+    100,
+    (d) => ({
+      id: String(d.id),
+      name: String(d.name || ''),
+      description: String(d.description || ''),
+      isSystem: typeof d.isSystem === 'boolean' ? d.isSystem : undefined,
+      permissions: (d.permissions || {}) as RoleDefinition['permissions'],
+    }),
+    callbacks.onRoles,
+  );
+
+  watchCollection<UserAccount>(
+    'staffUsers',
+    200,
+    (d) => ({
+      id: String(d.id),
+      name: String(d.name || ''),
+      username: String(d.username || d.email || ''),
+      passwordHash: typeof d.passwordHash === 'string' && d.passwordHash ? d.passwordHash : undefined,
+      email: typeof d.email === 'string' && d.email ? d.email : undefined,
+      roleId: String(d.roleId || ''),
+      outlet: typeof d.outlet === 'string' && d.outlet ? d.outlet : undefined,
+      active: Boolean(d.active),
+      lastActive: String(d.lastActive || ''),
+    }),
+    callbacks.onUsers,
+  );
+
+  return () => {
+    unsubscribers.forEach((unsub) => unsub());
+  };
+}
+
+export async function saveWorkspaceSettings(uid: string, next: GlobalSettings) {
+  const path = `workspaces/${uid}`;
+  const clean = sanitizeSettingsPayload(next);
+  try {
+    await updateDoc(
+      doc(db, 'workspaces', uid),
+      stripUndefined({
+        ...clean,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveCategoryDoc(uid: string, category: Category, isNew: boolean) {
+  const path = `categories/${category.id}`;
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'categories', category.id), {
+        id: category.id,
+        ownerId: uid,
+        workspaceId: uid,
+        name: clampText(category.name, 100),
+        description: clampText(category.description, 300),
+        active: Boolean(category.active),
+        sortOrder: Math.max(0, Math.min(10000, Number(category.sortOrder) || 0)),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'categories', category.id), {
+        name: clampText(category.name, 100),
+        description: clampText(category.description, 300),
+        active: Boolean(category.active),
+        sortOrder: Math.max(0, Math.min(10000, Number(category.sortOrder) || 0)),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCategoryOrdersBatch(categories: Category[]) {
+  try {
+    const batch = writeBatch(db);
+    categories.forEach((cat) => {
+      batch.update(doc(db, 'categories', cat.id), {
+        sortOrder: Math.max(0, Math.min(10000, Number(cat.sortOrder) || 0)),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'categories');
+  }
+}
+
+export async function deleteCategoryDoc(categoryId: string) {
+  const path = `categories/${categoryId}`;
+  try {
+    await deleteDoc(doc(db, 'categories', categoryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveMenuItemDoc(uid: string, item: MenuItem, isNew: boolean) {
+  const path = `menuItems/${item.id}`;
+  const base = stripUndefined({
+    code: clampText(item.code, 40),
+    name: clampText(item.name, 120),
+    categoryId: clampText(item.categoryId, 128),
+    price: Math.max(0, Number(item.price) || 0),
+    description: clampText(item.description, 500),
+    imageUrl: item.imageUrl ? clampText(item.imageUrl, 450000) : undefined,
+    available: Boolean(item.available),
+  });
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'menuItems', item.id), {
+        id: item.id,
+        ownerId: uid,
+        workspaceId: uid,
+        ...base,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'menuItems', item.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMenuItemDoc(itemId: string) {
+  const path = `menuItems/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'menuItems', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveCustomerDoc(uid: string, customer: Customer, isNew: boolean) {
+  const path = `customers/${customer.id}`;
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'customers', customer.id), {
+        id: customer.id,
+        ownerId: uid,
+        workspaceId: uid,
+        name: clampText(customer.name, 120),
+        phone: clampText(customer.phone, 40),
+        address: clampText(customer.address, 400),
+        createdDate: customer.createdAt || getTodayIso(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'customers', customer.id), {
+        name: clampText(customer.name, 120),
+        phone: clampText(customer.phone, 40),
+        address: clampText(customer.address, 400),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCustomerDoc(customerId: string) {
+  const path = `customers/${customerId}`;
+  try {
+    await deleteDoc(doc(db, 'customers', customerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveEventDoc(uid: string, event: EventRecord, isNew: boolean) {
+  const path = `events/${event.id}`;
+  const base = {
+    name: clampText(event.name, 140),
+    date: event.date || getTodayIso(),
+    location: clampText(event.location, 200),
+    organizer: clampText(event.organizer, 120),
+    targetOrders: Math.max(0, Math.min(1000000, Number(event.targetOrders) || 0)),
+    status: event.status,
+    description: clampText(event.description, 500),
+  };
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'events', event.id), {
+        id: event.id,
+        ownerId: uid,
+        workspaceId: uid,
+        ...base,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'events', event.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function updateEventStatusDoc(eventId: string, status: EventStatus) {
+  const path = `events/${eventId}`;
+  try {
+    await updateDoc(doc(db, 'events', eventId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteEventDoc(eventId: string) {
+  const path = `events/${eventId}`;
+  try {
+    await deleteDoc(doc(db, 'events', eventId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
+  const sanitizedItems = order.items.slice(0, 50).map((item) =>
+    stripUndefined({
+      menuItemId: clampText(item.menuItemId, 128),
+      name: clampText(item.name, 120),
+      categoryName: clampText(item.categoryName, 100),
+      price: Math.max(0, Number(item.price) || 0),
+      qty: Math.max(1, Number(item.qty) || 1),
+      note: item.note ? clampText(item.note, 200) : undefined,
+    }),
+  );
+
+  return stripUndefined({
+    id: order.id,
+    ownerId: uid,
+    workspaceId: uid,
+    code: clampText(order.code, 40),
+    date: order.date || getTodayIso(),
+    time: order.time || '00:00',
+    orderType: order.orderType,
+    customerName: clampText(order.customerName, 120),
+    customerPhone: order.customerPhone ? clampText(order.customerPhone, 40) : undefined,
+    tableNumber: order.tableNumber ? clampText(order.tableNumber, 40) : undefined,
+    pickupNote: order.pickupNote ? clampText(order.pickupNote, 400) : undefined,
+    eventId: order.eventId ? clampText(order.eventId, 128) : undefined,
+    items: sanitizedItems,
+    subtotal: Math.max(0, Number(order.subtotal) || 0),
+    discount: Math.max(0, Number(order.discount) || 0),
+    taxAmount: Math.max(0, Number(order.taxAmount) || 0),
+    serviceCharge: Math.max(0, Number(order.serviceCharge) || 0),
+    shippingFee:
+      typeof order.shippingFee === 'number' ? Math.max(0, order.shippingFee) : undefined,
+    total: Math.max(0, Number(order.total) || 0),
+    paymentMethod: order.paymentMethod,
+    paymentType: order.paymentType,
+    partialPaymentAmount:
+      typeof order.partialPaymentAmount === 'number'
+        ? Math.max(0, order.partialPaymentAmount)
+        : undefined,
+    amountPaid: typeof order.amountPaid === 'number' ? Math.max(0, order.amountPaid) : undefined,
+    change: typeof order.change === 'number' ? Math.max(0, order.change) : undefined,
+    status: order.status,
+    cashierName: clampText(order.cashierName, 120),
+    note: order.note ? clampText(order.note, 500) : undefined,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function createOrderDoc(uid: string, order: Order) {
+  const path = `orders/${order.id}`;
+  try {
+    await setDoc(doc(db, 'orders', order.id), buildOrderPayload(uid, order));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateOrderStatusDoc(orderId: string, status: OrderStatus) {
+  const path = `orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'orders', orderId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveRoleDoc(uid: string, role: RoleDefinition, isNew: boolean) {
+  const path = `roles/${role.id}`;
+  const filteredPermissions = Object.fromEntries(
+    MODULE_LIST.map((m) => [
+      m.key,
+      role.permissions[m.key] || { view: false, create: false, edit: false, delete: false },
+    ]),
+  ) as RoleDefinition['permissions'];
+
+  try {
+    if (isNew) {
+      await setDoc(
+        doc(db, 'roles', role.id),
+        stripUndefined({
+          id: role.id,
+          ownerId: uid,
+          workspaceId: uid,
+          name: clampText(role.name, 100),
+          description: clampText(role.description, 300),
+          isSystem: role.isSystem,
+          permissions: filteredPermissions,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    } else {
+      await updateDoc(doc(db, 'roles', role.id), {
+        name: clampText(role.name, 100),
+        description: clampText(role.description, 300),
+        permissions: filteredPermissions,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export function applyPermissionToggle(
+  role: RoleDefinition,
+  moduleKey: RouteKey,
+  action: PermissionAction,
+): RoleDefinition {
+  const current = role.permissions[moduleKey] || {
+    view: false,
+    create: false,
+    edit: false,
+    delete: false,
+  };
+  const updatedValue = !current[action];
+  const nextModule = {
+    ...current,
+    [action]: updatedValue,
+    ...(action !== 'view' && updatedValue ? { view: true } : {}),
+    ...(action === 'view' && !updatedValue ? { create: false, edit: false, delete: false } : {}),
+  };
+  return {
+    ...role,
+    permissions: {
+      ...role.permissions,
+      [moduleKey]: nextModule,
+    },
+  };
+}
+
+export async function deleteRoleDoc(roleId: string) {
+  const path = `roles/${roleId}`;
+  try {
+    await deleteDoc(doc(db, 'roles', roleId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveStaffUserDoc(uid: string, user: UserAccount, isNew: boolean) {
+  const path = `staffUsers/${user.id}`;
+  const base = stripUndefined({
+    name: clampText(user.name, 120),
+    username: clampText(user.username || user.email || '', 80),
+    passwordHash: user.passwordHash ? clampText(user.passwordHash, 128) : undefined,
+    email: user.email ? clampText(user.email, 120) : undefined,
+    roleId: clampText(user.roleId, 128),
+    outlet: user.outlet ? clampText(user.outlet, 120) : undefined,
+    active: Boolean(user.active),
+    lastActive: clampText(user.lastActive, 80),
+  });
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'staffUsers', user.id), {
+        id: user.id,
+        ownerId: uid,
+        workspaceId: uid,
+        ...base,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'staffUsers', user.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function touchStaffUserLastActive(userId: string, lastActive: string) {
+  const path = `staffUsers/${userId}`;
+  try {
+    await updateDoc(doc(db, 'staffUsers', userId), {
+      lastActive: clampText(lastActive, 80),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStaffUserDoc(userId: string) {
+  const path = `staffUsers/${userId}`;
+  try {
+    await deleteDoc(doc(db, 'staffUsers', userId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllWorkspaceData(uid: string) {
+  const collections = [
+    'orders',
+    'menuItems',
+    'categories',
+    'customers',
+    'events',
+    'staffUsers',
+    'roles',
+  ];
+  try {
+    for (const colName of collections) {
+      const snap = await getDocs(
+        query(collection(db, colName), where('ownerId', '==', uid), limit(500)),
+      );
+      if (snap.empty) continue;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    await saveWorkspaceSettings(uid, buildDefaultWorkspaceSettings());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'workspaces');
+  }
+}
+
+export async function importWorkspaceSnapshot(
+  uid: string,
+  payload: Partial<WorkspaceSnapshotData>,
+) {
+  try {
+    if (payload.settings) {
+      await saveWorkspaceSettings(uid, payload.settings);
+    }
+    if (payload.categories) {
+      for (const cat of payload.categories) {
+        await saveCategoryDoc(uid, cat, true);
+      }
+    }
+    if (payload.menuItems) {
+      for (const item of payload.menuItems) {
+        await saveMenuItemDoc(uid, item, true);
+      }
+    }
+    if (payload.events) {
+      for (const ev of payload.events) {
+        await saveEventDoc(uid, ev, true);
+      }
+    }
+    if (payload.customers) {
+      for (const cust of payload.customers) {
+        await saveCustomerDoc(uid, cust, true);
+      }
+    }
+    if (payload.roles) {
+      for (const role of payload.roles) {
+        await saveRoleDoc(uid, role, true);
+      }
+    }
+    if (payload.users) {
+      for (const usr of payload.users) {
+        await saveStaffUserDoc(uid, usr, true);
+      }
+    }
+    if (payload.orders) {
+      for (const ord of payload.orders) {
+        await createOrderDoc(uid, ord);
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'workspaces');
+  }
+}

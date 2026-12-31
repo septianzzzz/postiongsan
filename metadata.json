@@ -1,0 +1,6 @@
+{
+  "name": "SajiPOS",
+  "description": "Kerangka antarmuka sistem Point of Sale, input pesanan, rekap harian/event/pesanan, manajemen menu makanan, dan pengaturan usaha kuliner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
