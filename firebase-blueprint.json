@@ -109,6 +109,48 @@
       },
       "required": ["id", "ownerId", "workspaceId", "code", "name", "categoryId", "price", "description", "available", "createdAt", "updatedAt"]
     },
+    "Package": {
+      "title": "Package",
+      "description": "Produk paket/bundling yang terdiri dari beberapa item menu.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pax": { "type": "number" },
+        "price": { "type": "number" },
+        "description": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "items": { "type": "array" },
+        "available": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "code", "name", "pax", "price", "description", "items", "available", "createdAt", "updatedAt"]
+    },
+    "TableRecord": {
+      "title": "TableRecord",
+      "description": "Daftar nomor meja dan status ketersediaan/reservasi untuk kasir.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "number": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "area": { "type": "string", "maxLength": 80 },
+        "capacity": { "type": "number" },
+        "status": { "type": "string", "enum": ["tersedia", "dipesan", "reservasi"] },
+        "reservedBy": { "type": "string", "maxLength": 120 },
+        "reservedNote": { "type": "string", "maxLength": 250 },
+        "activeOrderId": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "number", "capacity", "status", "active", "createdAt", "updatedAt"]
+    },
     "Customer": {
       "title": "Customer",
       "description": "Data pelanggan untuk transaksi dan autocomplete pesanan.",
@@ -281,6 +323,14 @@
     "/menuItems/{menuItemId}": {
       "schema": { "$ref": "#/entities/MenuItem" },
       "description": "Koleksi produk menu makanan."
+    },
+    "/packages/{packageId}": {
+      "schema": { "$ref": "#/entities/Package" },
+      "description": "Koleksi produk paket bundling menu makanan dan minuman."
+    },
+    "/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/TableRecord" },
+      "description": "Koleksi nomor meja dan status reservasi/pemesanan."
     },
     "/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },

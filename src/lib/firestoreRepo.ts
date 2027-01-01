@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -30,9 +31,13 @@ import type {
   MenuItem,
   Order,
   OrderStatus,
+  PackageItem,
+  PackageRecord,
   PermissionAction,
   RoleDefinition,
   RouteKey,
+  TableRecord,
+  TableStatus,
   UserAccount,
 } from '../types';
 import { getTodayIso } from '../utils/format';
@@ -42,6 +47,8 @@ export interface WorkspaceSnapshotData {
   settings: GlobalSettings;
   categories: Category[];
   menuItems: MenuItem[];
+  packages: PackageRecord[];
+  tables: TableRecord[];
   events: EventRecord[];
   orders: Order[];
   customers: Customer[];
@@ -169,6 +176,8 @@ export async function ensureAdminAndWorkspace(
             'roles',
             'categories',
             'menuItems',
+            'packages',
+            'tables',
             'customers',
             'events',
             'orders',
@@ -220,6 +229,8 @@ export function subscribeWorkspaceData(
     onSettings: (settings: GlobalSettings) => void;
     onCategories: (items: Category[]) => void;
     onMenuItems: (items: MenuItem[]) => void;
+    onPackages: (items: PackageRecord[]) => void;
+    onTables: (items: TableRecord[]) => void;
     onCustomers: (items: Customer[]) => void;
     onEvents: (items: EventRecord[]) => void;
     onOrders: (items: Order[]) => void;
@@ -288,6 +299,53 @@ export function subscribeWorkspaceData(
       available: Boolean(d.available),
     }),
     callbacks.onMenuItems,
+  );
+
+  watchCollection<PackageRecord>(
+    'packages',
+    200,
+    (d) => ({
+      id: String(d.id),
+      code: String(d.code || ''),
+      name: String(d.name || ''),
+      pax: Math.max(1, Math.round(Number(d.pax) || 1)),
+      price: Number(d.price || 0),
+      description: String(d.description || ''),
+      imageUrl: typeof d.imageUrl === 'string' && d.imageUrl ? d.imageUrl : undefined,
+      items: Array.isArray(d.items)
+        ? d.items.map(
+            (it: Record<string, unknown>): PackageItem => ({
+              menuItemId: String(it.menuItemId || ''),
+              name: String(it.name || ''),
+              qty: Math.max(1, Number(it.qty) || 1),
+            }),
+          )
+        : [],
+      available: Boolean(d.available),
+    }),
+    callbacks.onPackages,
+  );
+
+  watchCollection<TableRecord>(
+    'tables',
+    300,
+    (d) => ({
+      id: String(d.id),
+      number: String(d.number || ''),
+      area: typeof d.area === 'string' && d.area ? d.area : undefined,
+      capacity: Math.max(1, Math.round(Number(d.capacity) || 4)),
+      status:
+        d.status === 'dipesan' || d.status === 'reservasi' || d.status === 'tersedia'
+          ? (d.status as TableStatus)
+          : 'tersedia',
+      reservedBy: typeof d.reservedBy === 'string' && d.reservedBy ? d.reservedBy : undefined,
+      reservedNote:
+        typeof d.reservedNote === 'string' && d.reservedNote ? d.reservedNote : undefined,
+      activeOrderId:
+        typeof d.activeOrderId === 'string' && d.activeOrderId ? d.activeOrderId : undefined,
+      active: typeof d.active === 'boolean' ? d.active : true,
+    }),
+    callbacks.onTables,
   );
 
   watchCollection<Customer>(
@@ -467,6 +525,199 @@ export async function deleteMenuItemDoc(itemId: string) {
   }
 }
 
+export async function savePackageDoc(uid: string, pkg: PackageRecord, isNew: boolean) {
+  const path = `packages/${pkg.id}`;
+  const sanitizedItems = pkg.items
+    .slice(0, 50)
+    .map((it) => ({
+      menuItemId: clampText(it.menuItemId, 128),
+      name: clampText(it.name, 120),
+      qty: Math.max(1, Number(it.qty) || 1),
+    }));
+  const base = stripUndefined({
+    code: clampText(pkg.code, 40),
+    name: clampText(pkg.name, 120),
+    pax: Math.max(1, Math.min(10000, Math.round(Number(pkg.pax) || 1))),
+    price: Math.max(0, Number(pkg.price) || 0),
+    description: clampText(pkg.description, 500),
+    imageUrl: pkg.imageUrl ? clampText(pkg.imageUrl, 450000) : undefined,
+    items: sanitizedItems,
+    available: Boolean(pkg.available),
+  });
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'packages', pkg.id), {
+        id: pkg.id,
+        ownerId: uid,
+        workspaceId: STORE_WORKSPACE_ID,
+        ...base,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'packages', pkg.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePackageDoc(packageId: string) {
+  const path = `packages/${packageId}`;
+  try {
+    await deleteDoc(doc(db, 'packages', packageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveTableDoc(uid: string, table: TableRecord, isNew: boolean) {
+  const path = `tables/${table.id}`;
+  const isAvailable = table.status === 'tersedia';
+  const base: Record<string, unknown> = {
+    number: clampText(table.number.trim(), 40),
+    area: table.area?.trim() ? clampText(table.area.trim(), 80) : deleteField(),
+    capacity: Math.max(1, Math.min(200, Math.round(Number(table.capacity) || 4))),
+    status: table.status,
+    reservedBy:
+      !isAvailable && table.reservedBy?.trim()
+        ? clampText(table.reservedBy.trim(), 120)
+        : deleteField(),
+    reservedNote:
+      !isAvailable && table.reservedNote?.trim()
+        ? clampText(table.reservedNote.trim(), 250)
+        : deleteField(),
+    activeOrderId:
+      !isAvailable && table.activeOrderId?.trim()
+        ? clampText(table.activeOrderId.trim(), 128)
+        : deleteField(),
+    active: Boolean(table.active),
+  };
+
+  try {
+    if (isNew) {
+      await setDoc(
+        doc(db, 'tables', table.id),
+        stripUndefined({
+          id: table.id,
+          ownerId: uid,
+          workspaceId: STORE_WORKSPACE_ID,
+          number: clampText(table.number.trim(), 40),
+          area: table.area?.trim() ? clampText(table.area.trim(), 80) : undefined,
+          capacity: Math.max(1, Math.min(200, Math.round(Number(table.capacity) || 4))),
+          status: table.status,
+          reservedBy:
+            !isAvailable && table.reservedBy?.trim()
+              ? clampText(table.reservedBy.trim(), 120)
+              : undefined,
+          reservedNote:
+            !isAvailable && table.reservedNote?.trim()
+              ? clampText(table.reservedNote.trim(), 250)
+              : undefined,
+          activeOrderId:
+            !isAvailable && table.activeOrderId?.trim()
+              ? clampText(table.activeOrderId.trim(), 128)
+              : undefined,
+          active: Boolean(table.active),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    } else {
+      await updateDoc(doc(db, 'tables', table.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function saveTablesBatchDoc(uid: string, tables: TableRecord[]) {
+  if (tables.length === 0) return;
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < tables.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      for (const table of tables.slice(i, i + chunkSize)) {
+        const isAvailable = table.status === 'tersedia';
+        batch.set(
+          doc(db, 'tables', table.id),
+          stripUndefined({
+            id: table.id,
+            ownerId: uid,
+            workspaceId: STORE_WORKSPACE_ID,
+            number: clampText(table.number.trim(), 40),
+            area: table.area?.trim() ? clampText(table.area.trim(), 80) : undefined,
+            capacity: Math.max(1, Math.min(200, Math.round(Number(table.capacity) || 4))),
+            status: table.status,
+            reservedBy:
+              !isAvailable && table.reservedBy?.trim()
+                ? clampText(table.reservedBy.trim(), 120)
+                : undefined,
+            reservedNote:
+              !isAvailable && table.reservedNote?.trim()
+                ? clampText(table.reservedNote.trim(), 250)
+                : undefined,
+            activeOrderId:
+              !isAvailable && table.activeOrderId?.trim()
+                ? clampText(table.activeOrderId.trim(), 128)
+                : undefined,
+            active: Boolean(table.active),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'tables');
+  }
+}
+
+export async function updateTableStatusDoc(
+  tableId: string,
+  status: TableStatus,
+  extra?: { reservedBy?: string; reservedNote?: string; activeOrderId?: string },
+) {
+  const path = `tables/${tableId}`;
+  const isAvailable = status === 'tersedia';
+  try {
+    await updateDoc(doc(db, 'tables', tableId), {
+      status,
+      reservedBy:
+        !isAvailable && extra?.reservedBy?.trim()
+          ? clampText(extra.reservedBy.trim(), 120)
+          : deleteField(),
+      reservedNote:
+        !isAvailable && extra?.reservedNote?.trim()
+          ? clampText(extra.reservedNote.trim(), 250)
+          : deleteField(),
+      activeOrderId:
+        !isAvailable && extra?.activeOrderId?.trim()
+          ? clampText(extra.activeOrderId.trim(), 128)
+          : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTableDoc(tableId: string) {
+  const path = `tables/${tableId}`;
+  try {
+    await deleteDoc(doc(db, 'tables', tableId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function saveCustomerDoc(uid: string, customer: Customer, isNew: boolean) {
   const path = `customers/${customer.id}`;
   try {
@@ -561,6 +812,12 @@ function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
   const sanitizedItems = order.items.slice(0, 50).map((item) =>
     stripUndefined({
       menuItemId: clampText(item.menuItemId, 128),
+      itemType: item.itemType === 'paket' ? 'paket' : item.itemType === 'menu' ? 'menu' : undefined,
+      packageId: item.packageId ? clampText(item.packageId, 128) : undefined,
+      packagePax:
+        typeof item.packagePax === 'number' && item.packagePax > 0
+          ? Math.max(1, Math.min(10000, Math.round(item.packagePax)))
+          : undefined,
       name: clampText(item.name, 120),
       categoryName: clampText(item.categoryName, 100),
       price: Math.max(0, Number(item.price) || 0),
@@ -575,6 +832,7 @@ function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
     workspaceId: STORE_WORKSPACE_ID,
     code: clampText(order.code, 40),
     slug: order.slug ? clampText(slugify(order.slug), 120) : undefined,
+    source: order.source,
     date: order.date || getTodayIso(),
     time: order.time || '00:00',
     orderType: order.orderType,
@@ -806,6 +1064,8 @@ export async function deleteStaffUserDoc(userId: string) {
 export async function clearAllWorkspaceData() {
   const collections = [
     'orders',
+    'tables',
+    'packages',
     'menuItems',
     'categories',
     'customers',
@@ -848,6 +1108,14 @@ export async function importWorkspaceSnapshot(
         await saveMenuItemDoc(uid, item, true);
       }
     }
+    if (payload.packages) {
+      for (const pkg of payload.packages) {
+        await savePackageDoc(uid, pkg, true);
+      }
+    }
+    if (payload.tables) {
+      await saveTablesBatchDoc(uid, payload.tables);
+    }
     if (payload.events) {
       for (const ev of payload.events) {
         await saveEventDoc(uid, ev, true);
@@ -883,6 +1151,7 @@ function mapOrderDoc(d: DocumentData): Order {
     id: String(d.id),
     code: String(d.code || ''),
     slug: typeof d.slug === 'string' && d.slug ? d.slug : undefined,
+    source: d.source === 'pos' || d.source === 'input_pesanan' ? d.source : undefined,
     date: String(d.date || getTodayIso()),
     time: String(d.time || '00:00'),
     orderType: d.orderType || 'dine_in',

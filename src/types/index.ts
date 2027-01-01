@@ -5,10 +5,14 @@ export type RouteKey =
   | 'rekap-harian'
   | 'rekap-event'
   | 'rekap-pesanan'
+  | 'rekap-menu'
+  | 'rekap-paket'
   | 'menu-makanan'
+  | 'paket'
   | 'pelanggan'
   | 'pengaturan-global'
   | 'pengaturan-pos'
+  | 'pengaturan-meja'
   | 'pengaturan-pesanan'
   | 'pengaturan-event'
   | 'pengaturan-invoice'
@@ -23,6 +27,7 @@ export type AllowedImageFormat = 'PNG' | 'JPG' | 'WEBP' | 'SVG';
 export type BackupInterval = 'harian' | 'mingguan' | 'bulanan';
 
 export type OrderType = 'dine_in' | 'take_away' | 'antar';
+export type OrderSource = 'pos' | 'input_pesanan';
 export type PaymentMethod = 'Tunai' | 'QRIS' | 'Transfer Bank' | 'Kartu Debit';
 export type PaymentType = 'lunas' | 'sebagian';
 export type OrderStatus = 'Menunggu' | 'Diproses' | 'Selesai' | 'Dibatalkan';
@@ -47,8 +52,29 @@ export interface MenuItem {
   available: boolean;
 }
 
+export interface PackageItem {
+  menuItemId: string;
+  name: string;
+  qty: number;
+}
+
+export interface PackageRecord {
+  id: string;
+  code: string;
+  name: string;
+  pax: number; // Kapasitas jumlah orang / porsi per paket
+  price: number;
+  description: string;
+  imageUrl?: string;
+  items: PackageItem[];
+  available: boolean;
+}
+
 export interface OrderItem {
   menuItemId: string;
+  itemType?: 'menu' | 'paket';
+  packageId?: string;
+  packagePax?: number;
   name: string;
   categoryName: string;
   price: number;
@@ -60,6 +86,7 @@ export interface Order {
   id: string;
   code: string;
   slug?: string;
+  source?: OrderSource;
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   orderType: OrderType;
@@ -146,6 +173,20 @@ export interface GlobalSettings {
   storageMaxFileSizeMb: number;
   storageAllowedFormats: AllowedImageFormat[];
   storageAutoCompress: boolean;
+}
+
+export type TableStatus = 'tersedia' | 'dipesan' | 'reservasi';
+
+export interface TableRecord {
+  id: string;
+  number: string;
+  area?: string;
+  capacity: number;
+  status: TableStatus;
+  reservedBy?: string;
+  reservedNote?: string;
+  activeOrderId?: string;
+  active: boolean;
 }
 
 export interface Customer {

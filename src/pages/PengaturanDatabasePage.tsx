@@ -17,8 +17,10 @@ import type {
   GlobalSettings,
   MenuItem,
   Order,
+  PackageRecord,
   RoleDefinition,
   StorageProvider,
+  TableRecord,
   UserAccount,
 } from '../types';
 
@@ -26,6 +28,8 @@ export interface AppDataSnapshot {
   settings: GlobalSettings;
   categories: Category[];
   menuItems: MenuItem[];
+  packages: PackageRecord[];
+  tables: TableRecord[];
   events: EventRecord[];
   orders: Order[];
   customers: Customer[];
@@ -131,6 +135,8 @@ export function PengaturanDatabasePage({
       rows: [
         { label: 'Pesanan', count: dataSnapshot.orders.length },
         { label: 'Menu Makanan', count: dataSnapshot.menuItems.length },
+        { label: 'Paket', count: dataSnapshot.packages?.length || 0 },
+        { label: 'Nomor Meja', count: dataSnapshot.tables?.length || 0 },
         { label: 'Kategori Menu', count: dataSnapshot.categories.length },
         { label: 'Pelanggan', count: dataSnapshot.customers.length },
         { label: 'Event', count: dataSnapshot.events.length },
@@ -207,6 +213,8 @@ export function PengaturanDatabasePage({
         const arrayKeys: Array<{ key: Exclude<keyof AppDataSnapshot, 'settings'>; label: string }> = [
           { key: 'categories', label: 'Kategori Menu' },
           { key: 'menuItems', label: 'Menu Makanan' },
+          { key: 'packages', label: 'Paket' },
+          { key: 'tables', label: 'Nomor Meja' },
           { key: 'events', label: 'Event' },
           { key: 'orders', label: 'Pesanan' },
           { key: 'customers', label: 'Pelanggan' },

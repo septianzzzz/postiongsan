@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
-import type { Order, OrderType } from '../types';
+import type { GlobalSettings, Order, OrderType } from '../types';
 import {
   downloadCsv,
   formatDateIndo,
@@ -9,9 +9,11 @@ import {
   getTodayIso,
   shiftIsoDate,
 } from '../utils/format';
+import { downloadRekapHarianPdf } from '../utils/rekapPdf';
 
 interface RekapHarianPageProps {
   orders: Order[];
+  settings?: GlobalSettings;
   onOpenReceipt: (order: Order) => void;
   onOpenInvoice: (order: Order) => void;
 }
@@ -23,7 +25,12 @@ const STATUS_TEXT_CLASS: Record<Order['status'], string> = {
   Dibatalkan: 'text-[#BE123C] font-medium',
 };
 
-export function RekapHarianPage({ orders, onOpenReceipt, onOpenInvoice }: RekapHarianPageProps) {
+export function RekapHarianPage({
+  orders,
+  settings,
+  onOpenReceipt,
+  onOpenInvoice,
+}: RekapHarianPageProps) {
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
 
@@ -75,7 +82,7 @@ export function RekapHarianPage({ orders, onOpenReceipt, onOpenInvoice }: RekapH
   const maxPayment = paymentBreakdown[0]?.total || 1;
   const maxCategory = categoryBreakdown[0]?.total || 1;
 
-  const handleExport = () => {
+  const handleExportCsv = () => {
     downloadCsv(
       `rekap-harian-${selectedDate}.csv`,
       ['Kode', 'Jam', 'Pelanggan', 'Jenis Pesanan', 'Pembayaran', 'Status', 'Total'],
@@ -89,6 +96,14 @@ export function RekapHarianPage({ orders, onOpenReceipt, onOpenInvoice }: RekapH
         o.total,
       ]),
     );
+  };
+
+  const handleExportPdf = () => {
+    downloadRekapHarianPdf({
+      date: selectedDate,
+      orders: visibleOrders,
+      settings,
+    });
   };
 
   return (
@@ -126,17 +141,28 @@ export function RekapHarianPage({ orders, onOpenReceipt, onOpenInvoice }: RekapH
             Hari Ini
           </button>
         </div>
-        <div className="flex items-center justify-between sm:justify-end gap-4">
-          <p className="text-[13.5px] text-[#4B5563]">{formatDateIndo(selectedDate)}</p>
-          <button
-            type="button"
-            onClick={handleExport}
-            disabled={visibleOrders.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-50 text-[13px] font-medium text-[#111827] whitespace-nowrap cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Unduh CSV</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3">
+          <p className="text-[13.5px] text-[#4B5563] hidden md:block">{formatDateIndo(selectedDate)}</p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={visibleOrders.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-50 text-[13px] font-medium text-[#111827] whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Unduh CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={visibleOrders.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-[#0F5132] hover:bg-[#0B3E26] disabled:opacity-50 text-[13px] font-medium text-white whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Unduh PDF</span>
+            </button>
+          </div>
         </div>
       </div>
 

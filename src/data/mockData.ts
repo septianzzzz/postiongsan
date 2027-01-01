@@ -5,8 +5,10 @@ import type {
   GlobalSettings,
   MenuItem,
   Order,
+  PackageRecord,
   RoleDefinition,
   RouteKey,
+  TableRecord,
   UserAccount,
 } from '../types';
 
@@ -19,10 +21,14 @@ export const MODULE_LIST: Array<{ key: RouteKey; label: string; group: string }>
   { key: 'rekap-harian', label: 'Rekap Harian', group: 'Rekap' },
   { key: 'rekap-event', label: 'Rekap Event', group: 'Rekap' },
   { key: 'rekap-pesanan', label: 'Rekap Pesanan', group: 'Rekap' },
+  { key: 'rekap-menu', label: 'Rekap Menu Makanan', group: 'Rekap' },
+  { key: 'rekap-paket', label: 'Rekap Paket', group: 'Rekap' },
   { key: 'menu-makanan', label: 'Menu Makanan', group: 'Katalog' },
+  { key: 'paket', label: 'Paket', group: 'Katalog' },
   { key: 'pelanggan', label: 'Pelanggan', group: 'Katalog' },
   { key: 'pengaturan-global', label: 'Pengaturan Global', group: 'Pengaturan' },
   { key: 'pengaturan-pos', label: 'Pengaturan Point of Sale', group: 'Pengaturan' },
+  { key: 'pengaturan-meja', label: 'Pengaturan Nomor Meja', group: 'Pengaturan' },
   { key: 'pengaturan-pesanan', label: 'Pengaturan Pesanan', group: 'Pengaturan' },
   { key: 'pengaturan-event', label: 'Pengaturan Event', group: 'Pengaturan' },
   { key: 'pengaturan-invoice', label: 'Pengaturan Invoice', group: 'Pengaturan' },
@@ -85,8 +91,10 @@ export const INITIAL_SETTINGS: GlobalSettings = {
 
 export const INITIAL_CATEGORIES: Category[] = [];
 export const INITIAL_MENU_ITEMS: MenuItem[] = [];
+export const INITIAL_PACKAGES: PackageRecord[] = [];
 export const INITIAL_EVENTS: EventRecord[] = [];
 export const INITIAL_ORDERS: Order[] = [];
 export const INITIAL_ROLES: RoleDefinition[] = [];
 export const INITIAL_USERS: UserAccount[] = [];
 export const INITIAL_CUSTOMERS: Customer[] = [];
+export const INITIAL_TABLES: TableRecord[] = [];

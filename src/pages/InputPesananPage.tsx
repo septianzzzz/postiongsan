@@ -9,25 +9,45 @@ import type {
   Order,
   OrderStatus,
   OrderType,
+  PackageRecord,
   PaymentMethod,
   PaymentType,
   RouteKey,
+  TableRecord,
 } from '../types';
 import { formatOrderType, formatRupiah, generateOrderCode, getCurrentTime, getTodayIso } from '../utils/format';
+import {
+  getTableOccupancy,
+  normalizeTableNumber,
+  sortTablesNaturally,
+} from '../utils/tableStatus';
 import { CustomerAutocomplete } from '../components/CustomerAutocomplete';
 
 interface OrderRowDraft {
   rowId: string;
-  menuItemId: string;
+  selectionKey: string; // menu:<id> | paket:<id>
   qty: number;
   note: string;
 }
 
+interface SelectableOrderItem {
+  selectionKey: string;
+  id: string;
+  itemType: 'menu' | 'paket';
+  name: string;
+  categoryName: string;
+  price: number;
+  pax?: number;
+}
+
 interface InputPesananPageProps {
   menuItems: MenuItem[];
+  packages: PackageRecord[];
   categories: Category[];
   events: EventRecord[];
   customers: Customer[];
+  tables: TableRecord[];
+  orders: Order[];
   ordersCount: number;
   settings: GlobalSettings;
   cashierName: string;
@@ -40,9 +60,12 @@ const PAYMENT_METHODS: PaymentMethod[] = ['Tunai', 'QRIS', 'Transfer Bank', 'Kar
 
 export function InputPesananPage({
   menuItems,
+  packages,
   categories,
   events,
   customers,
+  tables,
+  orders,
   ordersCount,
   settings,
   cashierName,
@@ -50,10 +73,54 @@ export function InputPesananPage({
   onNavigate,
 }: InputPesananPageProps) {
   const availableItems = useMemo(() => menuItems.filter((m) => m.available), [menuItems]);
+  const availablePackages = useMemo(() => packages.filter((p) => p.available), [packages]);
   const categoryMap = useMemo(
     () => Object.fromEntries(categories.map((c) => [c.id, c.name])),
     [categories],
   );
+
+  const activeTableOptions = useMemo(
+    () =>
+      sortTablesNaturally(tables.filter((t) => t.active)).map((table) => ({
+        table,
+        occupancy: getTableOccupancy(table, orders),
+      })),
+    [tables, orders],
+  );
+  const availableTableCount = activeTableOptions.filter((x) => !x.occupancy.unavailable).length;
+  const unavailableTableCount = activeTableOptions.length - availableTableCount;
+
+  const selectableByKey = useMemo(() => {
+    const map = new Map<string, SelectableOrderItem>();
+    for (const item of menuItems) {
+      map.set(`menu:${item.id}`, {
+        selectionKey: `menu:${item.id}`,
+        id: item.id,
+        itemType: 'menu',
+        name: item.name,
+        categoryName: categoryMap[item.categoryId] || 'Umum',
+        price: item.price,
+      });
+    }
+    for (const pkg of packages) {
+      map.set(`paket:${pkg.id}`, {
+        selectionKey: `paket:${pkg.id}`,
+        id: pkg.id,
+        itemType: 'paket',
+        name: pkg.name,
+        categoryName: 'Paket',
+        price: pkg.price,
+        pax: Math.max(1, pkg.pax || 1),
+      });
+    }
+    return map;
+  }, [menuItems, packages, categoryMap]);
+
+  const defaultSelectionKey = availableItems[0]
+    ? `menu:${availableItems[0].id}`
+    : availablePackages[0]
+    ? `paket:${availablePackages[0].id}`
+    : '';
 
   const availablePaymentMethods = useMemo(
     () =>
@@ -92,11 +159,28 @@ export function InputPesananPage({
   const [rows, setRows] = useState<OrderRowDraft[]>([
     {
       rowId: `row-1`,
-      menuItemId: availableItems[0]?.id || '',
+      selectionKey: defaultSelectionKey,
       qty: 1,
       note: '',
     },
   ]);
+
+  useEffect(() => {
+    if (!defaultSelectionKey) return;
+    setRows((prev) =>
+      prev.map((row) => (row.selectionKey ? row : { ...row, selectionKey: defaultSelectionKey })),
+    );
+  }, [defaultSelectionKey]);
+
+  useEffect(() => {
+    if (!tableNumber || activeTableOptions.length === 0) return;
+    const matched = activeTableOptions.find(
+      (x) => normalizeTableNumber(x.table.number) === normalizeTableNumber(tableNumber),
+    );
+    if (matched && matched.occupancy.unavailable) {
+      setTableNumber('');
+    }
+  }, [activeTableOptions, tableNumber]);
 
   const [formError, setFormError] = useState('');
 
@@ -105,7 +189,7 @@ export function InputPesananPage({
       ...prev,
       {
         rowId: `row-${Date.now()}`,
-        menuItemId: availableItems[0]?.id || '',
+        selectionKey: defaultSelectionKey,
         qty: 1,
         note: '',
       },
@@ -124,11 +208,11 @@ export function InputPesananPage({
     () =>
       rows
         .map((row) => {
-          const item = menuItems.find((m) => m.id === row.menuItemId);
+          const item = selectableByKey.get(row.selectionKey);
           return { row, item };
         })
-        .filter((x): x is { row: OrderRowDraft; item: MenuItem } => Boolean(x.item)),
-    [rows, menuItems],
+        .filter((x): x is { row: OrderRowDraft; item: SelectableOrderItem } => Boolean(x.item)),
+    [rows, selectableByKey],
   );
 
   const subtotal = resolvedRows.reduce((sum, { row, item }) => sum + item.price * Math.max(1, row.qty), 0);
@@ -158,6 +242,17 @@ export function InputPesananPage({
       setFormError('Nomor meja wajib diisi untuk pesanan Dine In sesuai pengaturan pesanan.');
       return;
     }
+    if (orderType === 'dine_in' && tableNumber.trim()) {
+      const matched = activeTableOptions.find(
+        (x) => normalizeTableNumber(x.table.number) === normalizeTableNumber(tableNumber),
+      );
+      if (matched && matched.occupancy.unavailable) {
+        setFormError(
+          `Meja "${matched.table.number}" sedang ${matched.occupancy.status} dan tidak dapat dipilih.`,
+        );
+        return;
+      }
+    }
     const partialAmount = Math.max(0, Number(partialAmountInput) || 0);
     if (paymentType === 'sebagian') {
       if (partialAmount <= 0) {
@@ -170,7 +265,7 @@ export function InputPesananPage({
       }
     }
     if (resolvedRows.length === 0) {
-      setFormError('Pilih minimal satu item menu makanan.');
+      setFormError('Pilih minimal satu item menu makanan atau paket.');
       return;
     }
     setFormError('');
@@ -183,6 +278,7 @@ export function InputPesananPage({
     const newOrder: Order = {
       id: `ord-${Date.now()}`,
       code,
+      source: 'input_pesanan',
       date: orderDate || getTodayIso(),
       time: getCurrentTime(),
       orderType,
@@ -193,8 +289,11 @@ export function InputPesananPage({
       eventId: settings.enableEventLinking ? eventId || undefined : undefined,
       items: resolvedRows.map(({ row, item }) => ({
         menuItemId: item.id,
+        itemType: item.itemType,
+        packageId: item.itemType === 'paket' ? item.id : undefined,
+        packagePax: item.itemType === 'paket' ? item.pax : undefined,
         name: item.name,
-        categoryName: categoryMap[item.categoryId] || 'Umum',
+        categoryName: item.categoryName,
         price: item.price,
         qty: Math.max(1, row.qty),
         note: row.note.trim() || undefined,
@@ -228,7 +327,7 @@ export function InputPesananPage({
     setRows([
       {
         rowId: `row-${Date.now()}`,
-        menuItemId: availableItems[0]?.id || '',
+        selectionKey: defaultSelectionKey,
         qty: 1,
         note: '',
       },
@@ -283,6 +382,7 @@ export function InputPesananPage({
                 onChange={(e) => {
                   const next = e.target.value as OrderType | '';
                   setOrderType(next);
+                  if (next !== 'dine_in') setTableNumber('');
                   if (formError) setFormError('');
                 }}
                 className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] text-[#111827] focus:border-[#0F5132] focus:outline-none cursor-pointer"
@@ -293,6 +393,76 @@ export function InputPesananPage({
                 <option value="antar">Antar</option>
               </select>
             </div>
+
+            {orderType === 'dine_in' && (
+              <div className="sm:col-span-2">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label htmlFor="ip-table" className="block text-[13px] font-medium text-[#374151]">
+                    Nomor Meja{' '}
+                    {settings.requireTableForDineIn && <span className="text-[#BE123C]">*</span>}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('pengaturan-meja')}
+                    className="text-[12px] font-medium text-[#0F5132] hover:underline cursor-pointer"
+                  >
+                    Atur Meja
+                  </button>
+                </div>
+                {activeTableOptions.length > 0 ? (
+                  <>
+                    <select
+                      id="ip-table"
+                      required={settings.requireTableForDineIn}
+                      value={tableNumber}
+                      onChange={(e) => {
+                        setTableNumber(e.target.value);
+                        if (formError) setFormError('');
+                      }}
+                      className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] text-[#111827] focus:border-[#0F5132] focus:outline-none cursor-pointer"
+                    >
+                      <option value="">
+                        {availableTableCount > 0
+                          ? 'Pilih nomor meja...'
+                          : 'Semua meja sedang terpakai'}
+                      </option>
+                      {activeTableOptions.map(({ table, occupancy }) => (
+                        <option
+                          key={table.id}
+                          value={table.number}
+                          disabled={occupancy.unavailable}
+                        >
+                          {occupancy.unavailable
+                            ? `${table.number} — ${occupancy.label}`
+                            : `${table.number} (${table.capacity} kursi)`}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11.5px] text-[#6B7280] mt-1 tabular-nums">
+                      {availableTableCount} meja tersedia · {unavailableTableCount} terpakai/reservasi
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      id="ip-table"
+                      type="text"
+                      required={settings.requireTableForDineIn}
+                      value={tableNumber}
+                      onChange={(e) => {
+                        setTableNumber(e.target.value);
+                        if (formError) setFormError('');
+                      }}
+                      placeholder="Contoh: Meja 05"
+                      className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                    />
+                    <p className="text-[11.5px] text-[#6B7280] mt-1">
+                      Belum ada daftar meja. Tambahkan di Pengaturan Nomor Meja agar meja yang dipesan terkunci otomatis.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
 
             <div>
               <label htmlFor="ip-name" className="block text-[13px] font-medium text-[#374151] mb-1.5">
@@ -332,24 +502,6 @@ export function InputPesananPage({
                 className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] text-[#111827] placeholder:text-[#9CA3AF] tabular-nums focus:border-[#0F5132] focus:outline-none"
               />
             </div>
-
-            {orderType === 'dine_in' && (
-              <div>
-                <label htmlFor="ip-table" className="block text-[13px] font-medium text-[#374151] mb-1.5">
-                  Nomor Meja{' '}
-                  {settings.requireTableForDineIn && <span className="text-[#BE123C]">*</span>}
-                </label>
-                <input
-                  id="ip-table"
-                  type="text"
-                  required={settings.requireTableForDineIn}
-                  value={tableNumber}
-                  onChange={(e) => setTableNumber(e.target.value)}
-                  placeholder="Contoh: Meja 05"
-                  className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
-                />
-              </div>
-            )}
 
             {orderType === 'antar' && (
               <>
@@ -413,10 +565,10 @@ export function InputPesananPage({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E4E7EC] pb-3.5">
             <div>
               <h2 className="font-display text-[16px] font-semibold text-[#111827]">
-                Rincian Item Menu
+                Rincian Item Menu &amp; Paket
               </h2>
               <p className="text-[13px] text-[#6B7280] mt-0.5">
-                Tambahkan satu atau beberapa menu makanan dan minuman.
+                Tambahkan satu atau beberapa menu makanan, minuman, maupun paket.
               </p>
             </div>
             <button
@@ -431,7 +583,7 @@ export function InputPesananPage({
 
           <div className="space-y-3">
             {rows.map((row, idx) => {
-              const selected = menuItems.find((m) => m.id === row.menuItemId);
+              const selected = selectableByKey.get(row.selectionKey);
               const lineTotal = selected ? selected.price * Math.max(1, row.qty) : 0;
               return (
                 <div
@@ -443,19 +595,35 @@ export function InputPesananPage({
                       htmlFor={`row-menu-${row.rowId}`}
                       className="block text-[12px] font-medium text-[#4B5563] mb-1"
                     >
-                      Menu #{idx + 1}
+                      Item #{idx + 1}
                     </label>
                     <select
                       id={`row-menu-${row.rowId}`}
-                      value={row.menuItemId}
-                      onChange={(e) => updateRow(row.rowId, { menuItemId: e.target.value })}
+                      value={row.selectionKey}
+                      onChange={(e) => updateRow(row.rowId, { selectionKey: e.target.value })}
                       className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[13.5px] text-[#111827] focus:border-[#0F5132] focus:outline-none cursor-pointer"
                     >
-                      {availableItems.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.name} — {formatRupiah(item.price)}
-                        </option>
-                      ))}
+                      {availableItems.length === 0 && availablePackages.length === 0 && (
+                        <option value="">Belum ada menu atau paket tersedia</option>
+                      )}
+                      {availableItems.length > 0 && (
+                        <optgroup label="Menu Makanan">
+                          {availableItems.map((item) => (
+                            <option key={`menu:${item.id}`} value={`menu:${item.id}`}>
+                              {item.name} — {formatRupiah(item.price)}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {availablePackages.length > 0 && (
+                        <optgroup label="Paket Makanan">
+                          {availablePackages.map((pkg) => (
+                            <option key={`paket:${pkg.id}`} value={`paket:${pkg.id}`}>
+                              {pkg.name} ({Math.max(1, pkg.pax || 1)} orang) — {formatRupiah(pkg.price)}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   </div>
                   <div className="md:col-span-2">
@@ -647,6 +815,14 @@ export function InputPesananPage({
           </div>
 
           <dl className="space-y-2 text-[13.5px]">
+            {orderType === 'dine_in' && (
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6B7280]">Nomor Meja</dt>
+                <dd className="font-medium text-[#111827]">
+                  {tableNumber.trim() || 'Belum dipilih'}
+                </dd>
+              </div>
+            )}
             <div className="flex justify-between gap-2">
               <dt className="text-[#6B7280]">Jumlah Porsi</dt>
               <dd className="tabular-nums font-medium text-[#111827]">

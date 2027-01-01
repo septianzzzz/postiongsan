@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  Package,
   Settings,
   ShoppingBag,
   Users,
@@ -34,11 +35,14 @@ const REKAP_ITEMS: Array<{ key: RouteKey; label: string }> = [
   { key: 'rekap-harian', label: 'Rekap Harian' },
   { key: 'rekap-event', label: 'Rekap Event' },
   { key: 'rekap-pesanan', label: 'Rekap Pesanan' },
+  { key: 'rekap-menu', label: 'Rekap Menu Makanan' },
+  { key: 'rekap-paket', label: 'Rekap Paket' },
 ];
 
 const PENGATURAN_ITEMS: Array<{ key: RouteKey; label: string }> = [
   { key: 'pengaturan-global', label: 'Pengaturan Global' },
   { key: 'pengaturan-pos', label: 'Pengaturan Point of Sale' },
+  { key: 'pengaturan-meja', label: 'Pengaturan Nomor Meja' },
   { key: 'pengaturan-pesanan', label: 'Pengaturan Pesanan' },
   { key: 'pengaturan-event', label: 'Pengaturan Event' },
   { key: 'pengaturan-invoice', label: 'Pengaturan Invoice' },
@@ -218,6 +222,18 @@ export function Sidebar({
           >
             <UtensilsCrossed className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
             <span>Menu Makanan</span>
+          </button>
+        )}
+
+        {canView('paket') && (
+          <button
+            type="button"
+            onClick={() => handleSelect('paket')}
+            className={`${navItemClass(activeRoute === 'paket')} cursor-pointer`}
+            aria-current={activeRoute === 'paket' ? 'page' : undefined}
+          >
+            <Package className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
+            <span>Paket</span>
           </button>
         )}
 

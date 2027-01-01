@@ -1,14 +1,20 @@
 import { useEffect, useState } from 'react';
-import type { GlobalSettings, OrderType, PaymentMethod } from '../types';
+import { ArrowRight } from 'lucide-react';
+import type { GlobalSettings, OrderType, PaymentMethod, RouteKey } from '../types';
 
 interface PengaturanPosPageProps {
   settings: GlobalSettings;
   onSaveSettings: (next: GlobalSettings) => void;
+  onNavigate?: (route: RouteKey) => void;
 }
 
 const ALL_PAYMENT_METHODS: PaymentMethod[] = ['Tunai', 'QRIS', 'Transfer Bank', 'Kartu Debit'];
 
-export function PengaturanPosPage({ settings, onSaveSettings }: PengaturanPosPageProps) {
+export function PengaturanPosPage({
+  settings,
+  onSaveSettings,
+  onNavigate,
+}: PengaturanPosPageProps) {
   const [draft, setDraft] = useState<GlobalSettings>(settings);
 
   useEffect(() => {
@@ -190,6 +196,27 @@ export function PengaturanPosPage({ settings, onSaveSettings }: PengaturanPosPag
           </label>
         </div>
       </section>
+
+      {onNavigate && (
+        <section className="bg-white border border-[#E4E7EC] rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-[16px] font-semibold text-[#111827]">
+              Pengaturan Nomor Meja
+            </h2>
+            <p className="text-[13px] text-[#6B7280] mt-0.5">
+              Kelola daftar nomor meja, kapasitas kursi, dan status reservasi yang mengunci pilihan meja di kasir POS.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('pengaturan-meja')}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[13.5px] font-medium text-[#111827] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Buka Pengaturan Meja</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </section>
+      )}
 
       <div className="flex justify-end pt-1">
         <button

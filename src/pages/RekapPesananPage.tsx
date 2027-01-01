@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Download, Search } from 'lucide-react';
-import type { EventRecord, Order, OrderStatus, OrderType } from '../types';
+import type { EventRecord, GlobalSettings, Order, OrderStatus, OrderType } from '../types';
 import { downloadCsv, formatOrderType, formatRupiah, formatShortDate } from '../utils/format';
 import { useDialog } from '../components/ConfirmDialog';
+import { downloadRekapPesananPdf } from '../utils/rekapPdf';
+import { isPosTransaction } from '../utils/orderFilters';
 
 interface RekapPesananPageProps {
   orders: Order[];
   events: EventRecord[];
+  settings: GlobalSettings;
   onUpdateStatus: (orderId: string, status: OrderStatus) => void;
   onOpenReceipt: (order: Order) => void;
   onOpenInvoice: (order: Order) => void;
@@ -22,6 +25,7 @@ const STATUS_SELECT_CLASS: Record<OrderStatus, string> = {
 export function RekapPesananPage({
   orders,
   events,
+  settings,
   onUpdateStatus,
   onOpenReceipt,
   onOpenInvoice,
@@ -37,9 +41,14 @@ export function RekapPesananPage({
     [events],
   );
 
+  const nonPosOrders = useMemo(
+    () => orders.filter((order) => !isPosTransaction(order, settings)),
+    [orders, settings],
+  );
+
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return orders.filter((order) => {
+    return nonPosOrders.filter((order) => {
       if (typeFilter !== 'all' && order.orderType !== typeFilter) return false;
       if (statusFilter !== 'all' && order.status !== statusFilter) return false;
       if (eventFilter === 'reguler' && order.eventId) return false;
@@ -47,18 +56,18 @@ export function RekapPesananPage({
         return false;
       }
       if (q) {
-        const hay = `${order.code} ${order.customerName} ${order.items.map((i) => i.name).join(' ')}`.toLowerCase();
+        const hay = `${order.code} ${order.customerName} ${order.tableNumber || ''} ${order.items.map((i) => i.name).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [orders, search, typeFilter, statusFilter, eventFilter]);
+  }, [nonPosOrders, search, typeFilter, statusFilter, eventFilter]);
 
   const filteredRevenue = filteredOrders
     .filter((o) => o.status !== 'Dibatalkan')
     .reduce((sum, o) => sum + o.total, 0);
 
-  const handleExport = () => {
+  const handleExportCsv = () => {
     downloadCsv(
       'rekap-pesanan.csv',
       ['Kode', 'Tanggal', 'Jam', 'Pelanggan', 'Jenis Pesanan', 'Meja / Info', 'Event', 'Metode Bayar', 'Status', 'Total'],
@@ -77,6 +86,28 @@ export function RekapPesananPage({
     );
   };
 
+  const handleExportPdf = () => {
+    const filterDesc = [
+      typeFilter !== 'all' ? `Jenis: ${formatOrderType(typeFilter)}` : null,
+      statusFilter !== 'all' ? `Status: ${statusFilter}` : null,
+      eventFilter === 'reguler'
+        ? 'Sumber: Reguler'
+        : eventFilter !== 'all' && eventMap[eventFilter]
+          ? `Event: ${eventMap[eventFilter]}`
+          : null,
+      search.trim() ? `Pencarian: "${search.trim()}"` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    downloadRekapPesananPdf({
+      orders: filteredOrders,
+      events,
+      settings,
+      filterInfo: filterDesc || undefined,
+    });
+  };
+
   return (
     <div className="space-y-5">
       {/* Filter Toolbar */}
@@ -88,7 +119,7 @@ export function RekapPesananPage({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari kode, pelanggan, atau menu..."
+              placeholder="Cari kode, pelanggan, meja, atau menu..."
               className="w-full h-10 pl-10 pr-4 rounded-lg border border-[#D0D5DD] text-[13.5px] focus:border-[#0F5132] focus:outline-none"
             />
           </div>
@@ -135,15 +166,24 @@ export function RekapPesananPage({
               ))}
             </select>
           </div>
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2 flex items-center gap-2">
             <button
               type="button"
-              onClick={handleExport}
+              onClick={handleExportCsv}
               disabled={filteredOrders.length === 0}
-              className="w-full h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-50 text-[13px] font-medium text-[#111827] whitespace-nowrap cursor-pointer"
+              className="flex-1 h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-50 text-[12.5px] font-medium text-[#111827] whitespace-nowrap cursor-pointer"
             >
-              <Download className="w-4 h-4" />
-              <span>Unduh CSV</span>
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={filteredOrders.length === 0}
+              className="flex-1 h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-[#0F5132] hover:bg-[#0B3E26] disabled:opacity-50 text-[12.5px] font-medium text-white whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>PDF</span>
             </button>
           </div>
         </div>
@@ -162,13 +202,14 @@ export function RekapPesananPage({
       {/* Orders Ledger Table */}
       <section className="bg-white border border-[#E4E7EC] rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[920px]">
+          <table className="w-full text-left border-collapse min-w-[980px]">
             <thead>
               <tr className="border-b border-[#E4E7EC] bg-[#F8F9FA] text-[12px] font-semibold text-[#4B5563]">
                 <th className="py-3 px-5">Kode</th>
                 <th className="py-3 px-4">Tanggal &amp; Jam</th>
                 <th className="py-3 px-4">Pelanggan</th>
-                <th className="py-3 px-4">Jenis &amp; Info</th>
+                <th className="py-3 px-4">Jenis</th>
+                <th className="py-3 px-4">No. Meja</th>
                 <th className="py-3 px-4">Ringkasan Item</th>
                 <th className="py-3 px-4 text-right">Total</th>
                 <th className="py-3 px-4">Status</th>
@@ -178,7 +219,7 @@ export function RekapPesananPage({
             <tbody className="divide-y divide-[#F2F4F7] text-[13.5px]">
               {filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 px-5 text-center text-[#6B7280]">
+                  <td colSpan={9} className="py-12 px-5 text-center text-[#6B7280]">
                     Tidak ada pesanan yang cocok dengan filter pencarian.
                   </td>
                 </tr>
@@ -201,11 +242,18 @@ export function RekapPesananPage({
                     </td>
                     <td className="py-3.5 px-4">
                       <p className="text-[#111827]">{formatOrderType(order.orderType)}</p>
-                      <p className="text-[12px] text-[#6B7280] truncate max-w-[160px]">
-                        {order.orderType === 'dine_in'
-                          ? order.tableNumber || 'Tanpa meja'
-                          : order.pickupNote || order.paymentMethod}
-                      </p>
+                      {order.orderType !== 'dine_in' && order.pickupNote && (
+                        <p className="text-[12px] text-[#6B7280] truncate max-w-[160px]">
+                          {order.pickupNote}
+                        </p>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap text-[#111827]">
+                      {order.orderType === 'dine_in' ? (
+                        <span className="font-medium">{order.tableNumber || 'Belum dipilih'}</span>
+                      ) : (
+                        <span className="text-[#9CA3AF]">-</span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-[#4B5563] max-w-[240px] truncate">
                       {order.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}

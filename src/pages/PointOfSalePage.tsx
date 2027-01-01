@@ -8,15 +8,36 @@ import type {
   MenuItem,
   Order,
   OrderType,
+  PackageRecord,
   PaymentMethod,
+  TableRecord,
 } from '../types';
 import { formatRupiah, generateOrderCode, getCurrentTime, getTodayIso } from '../utils/format';
+import {
+  getTableOccupancy,
+  normalizeTableNumber,
+  sortTablesNaturally,
+} from '../utils/tableStatus';
 import { MenuImage } from '../components/MenuImage';
 import { CustomerAutocomplete } from '../components/CustomerAutocomplete';
 import { useDialog } from '../components/ConfirmDialog';
 
+interface CatalogItem {
+  key: string;
+  id: string;
+  itemType: 'menu' | 'paket';
+  code: string;
+  name: string;
+  categoryLabel: string;
+  price: number;
+  imageUrl?: string;
+  available: boolean;
+  pax?: number;
+  subtitle?: string;
+}
+
 interface CartEntry {
-  menuItem: MenuItem;
+  item: CatalogItem;
   qty: number;
   note: string;
 }
@@ -24,27 +45,36 @@ interface CartEntry {
 interface PointOfSalePageProps {
   categories: Category[];
   menuItems: MenuItem[];
+  packages: PackageRecord[];
   events: EventRecord[];
   customers: Customer[];
+  tables: TableRecord[];
+  orders: Order[];
   ordersCount: number;
   settings: GlobalSettings;
   cashierName: string;
   onCreateOrder: (order: Order) => void;
   onOpenReceipt: (order: Order) => void;
+  onOpenTableSettings?: () => void;
 }
 
 const PAYMENT_METHODS: PaymentMethod[] = ['Tunai', 'QRIS', 'Transfer Bank', 'Kartu Debit'];
+const PAKET_TAB_KEY = '__paket__';
 
 export function PointOfSalePage({
   categories,
   menuItems,
+  packages,
   events,
   customers,
+  tables,
+  orders,
   ordersCount,
   settings,
   cashierName,
   onCreateOrder,
   onOpenReceipt,
+  onOpenTableSettings,
 }: PointOfSalePageProps) {
   const { confirm } = useDialog();
   const activeCategories = useMemo(
@@ -88,55 +118,146 @@ export function PointOfSalePage({
     [categories],
   );
 
-  const filteredItems = useMemo(() => {
+  const activeTableOptions = useMemo(
+    () =>
+      sortTablesNaturally(tables.filter((t) => t.active)).map((table) => ({
+        table,
+        occupancy: getTableOccupancy(table, orders),
+      })),
+    [tables, orders],
+  );
+
+  const availableTableCount = activeTableOptions.filter((x) => !x.occupancy.unavailable).length;
+  const unavailableTableCount = activeTableOptions.length - availableTableCount;
+
+  // Jika meja yang sedang dipilih tiba-tiba berstatus dipesan/reservasi (misal dari kasir lain), kosongkan pilihan
+  useEffect(() => {
+    if (!tableNumber || activeTableOptions.length === 0) return;
+    const matched = activeTableOptions.find(
+      (x) => normalizeTableNumber(x.table.number) === normalizeTableNumber(tableNumber),
+    );
+    if (matched && matched.occupancy.unavailable) {
+      setTableNumber('');
+    }
+  }, [activeTableOptions, tableNumber]);
+
+  const filteredItems = useMemo<CatalogItem[]>(() => {
     const query = searchQuery.trim().toLowerCase();
-    return menuItems
+    const sortCatalog = (list: CatalogItem[]) =>
+      list.sort((a, b) => {
+        if (settings.defaultMenuSort === 'price_asc') return a.price - b.price;
+        if (settings.defaultMenuSort === 'price_desc') return b.price - a.price;
+        return a.name.localeCompare(b.name, 'id');
+      });
+
+    const mappedPackages: CatalogItem[] = packages
+      .filter((pkg) => {
+        if (!settings.showUnavailableInPos && !pkg.available) return false;
+        if (selectedCategory !== 'all' && selectedCategory !== PAKET_TAB_KEY) return false;
+        if (query) {
+          const itemsText = pkg.items.map((it) => it.name).join(' ');
+          const hay = `${pkg.name} ${pkg.code} ${itemsText}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      })
+      .map((pkg) => {
+        const safePax = Math.max(1, pkg.pax || 1);
+        const contentsSummary =
+          pkg.items.length > 0
+            ? pkg.items.map((it) => `${it.qty}× ${it.name}`).join(', ')
+            : pkg.description || undefined;
+        return {
+          key: `paket:${pkg.id}`,
+          id: pkg.id,
+          itemType: 'paket' as const,
+          code: pkg.code,
+          name: pkg.name,
+          categoryLabel: `Paket · ${safePax} orang`,
+          price: pkg.price,
+          imageUrl: pkg.imageUrl,
+          available: pkg.available,
+          pax: safePax,
+          subtitle: contentsSummary,
+        };
+      });
+
+    if (selectedCategory === PAKET_TAB_KEY) {
+      return sortCatalog(mappedPackages);
+    }
+
+    const mappedMenus: CatalogItem[] = menuItems
       .filter((item) => {
         if (!settings.showUnavailableInPos && !item.available) return false;
         const cat = categories.find((c) => c.id === item.categoryId);
         if (cat && !cat.active) return false;
         if (selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
-        if (query && !item.name.toLowerCase().includes(query) && !item.code.toLowerCase().includes(query)) {
+        if (
+          query &&
+          !item.name.toLowerCase().includes(query) &&
+          !item.code.toLowerCase().includes(query)
+        ) {
           return false;
         }
         return true;
       })
-      .sort((a, b) => {
-        if (settings.defaultMenuSort === 'price_asc') return a.price - b.price;
-        if (settings.defaultMenuSort === 'price_desc') return b.price - a.price;
-        return a.name.localeCompare(b.name, 'id');
-      });
-  }, [menuItems, categories, selectedCategory, searchQuery, settings.showUnavailableInPos, settings.defaultMenuSort]);
+      .map((item) => ({
+        key: `menu:${item.id}`,
+        id: item.id,
+        itemType: 'menu',
+        code: item.code,
+        name: item.name,
+        categoryLabel: categoryMap[item.categoryId] || 'Umum',
+        price: item.price,
+        imageUrl: item.imageUrl,
+        available: item.available,
+      }));
 
-  const addToCart = (item: MenuItem) => {
+    if (selectedCategory === 'all') {
+      return [...sortCatalog(mappedMenus), ...sortCatalog(mappedPackages)];
+    }
+
+    return sortCatalog(mappedMenus);
+  }, [
+    menuItems,
+    packages,
+    categories,
+    categoryMap,
+    selectedCategory,
+    searchQuery,
+    settings.showUnavailableInPos,
+    settings.defaultMenuSort,
+  ]);
+
+  const addToCart = (item: CatalogItem) => {
     if (!item.available) return;
     setCart((prev) => {
-      const existing = prev.find((entry) => entry.menuItem.id === item.id);
+      const existing = prev.find((entry) => entry.item.key === item.key);
       if (existing) {
         return prev.map((entry) =>
-          entry.menuItem.id === item.id ? { ...entry, qty: entry.qty + 1 } : entry,
+          entry.item.key === item.key ? { ...entry, qty: entry.qty + 1 } : entry,
         );
       }
-      return [...prev, { menuItem: item, qty: 1, note: '' }];
+      return [...prev, { item, qty: 1, note: '' }];
     });
   };
 
-  const updateQty = (menuItemId: string, delta: number) => {
+  const updateQty = (itemKey: string, delta: number) => {
     setCart((prev) =>
       prev
         .map((entry) =>
-          entry.menuItem.id === menuItemId ? { ...entry, qty: entry.qty + delta } : entry,
+          entry.item.key === itemKey ? { ...entry, qty: entry.qty + delta } : entry,
         )
         .filter((entry) => entry.qty > 0),
     );
   };
 
-  const removeFromCart = (menuItemId: string) => {
-    setCart((prev) => prev.filter((entry) => entry.menuItem.id !== menuItemId));
+  const removeFromCart = (itemKey: string) => {
+    setCart((prev) => prev.filter((entry) => entry.item.key !== itemKey));
   };
 
   const subtotal = useMemo(
-    () => cart.reduce((sum, entry) => sum + entry.menuItem.price * entry.qty, 0),
+    () => cart.reduce((sum, entry) => sum + entry.item.price * entry.qty, 0),
     [cart],
   );
   const discount = settings.allowDiscountInPos
@@ -181,8 +302,19 @@ export function PointOfSalePage({
     e.preventDefault();
     if (cart.length === 0) return;
     if (orderType === 'dine_in' && settings.requireTableForDineIn && !tableNumber.trim()) {
-      setPosError('Nomor meja wajib diisi untuk pesanan Dine In.');
+      setPosError('Nomor meja wajib dipilih untuk pesanan Dine In.');
       return;
+    }
+    if (orderType === 'dine_in' && tableNumber.trim()) {
+      const matched = activeTableOptions.find(
+        (x) => normalizeTableNumber(x.table.number) === normalizeTableNumber(tableNumber),
+      );
+      if (matched && matched.occupancy.unavailable) {
+        setPosError(
+          `Meja "${matched.table.number}" sedang ${matched.occupancy.status} dan tidak dapat dipilih.`,
+        );
+        return;
+      }
     }
     setPosError('');
 
@@ -194,6 +326,7 @@ export function PointOfSalePage({
     const newOrder: Order = {
       id: `ord-${Date.now()}`,
       code,
+      source: 'pos',
       date: getTodayIso(),
       time: getCurrentTime(),
       orderType,
@@ -203,10 +336,13 @@ export function PointOfSalePage({
       pickupNote: orderType === 'take_away' ? pickupNote.trim() || undefined : undefined,
       eventId: settings.enableEventLinking ? eventId || undefined : undefined,
       items: cart.map((entry) => ({
-        menuItemId: entry.menuItem.id,
-        name: entry.menuItem.name,
-        categoryName: categoryMap[entry.menuItem.categoryId] || 'Umum',
-        price: entry.menuItem.price,
+        menuItemId: entry.item.id,
+        itemType: entry.item.itemType,
+        packageId: entry.item.itemType === 'paket' ? entry.item.id : undefined,
+        packagePax: entry.item.itemType === 'paket' ? entry.item.pax : undefined,
+        name: entry.item.name,
+        categoryName: entry.item.itemType === 'paket' ? 'Paket' : entry.item.categoryLabel,
+        price: entry.item.price,
         qty: entry.qty,
         note: entry.note.trim() || undefined,
       })),
@@ -230,7 +366,7 @@ export function PointOfSalePage({
     }
   };
 
-  const getQtyInCart = (id: string) => cart.find((c) => c.menuItem.id === id)?.qty ?? 0;
+  const getQtyInCart = (key: string) => cart.find((c) => c.item.key === key)?.qty ?? 0;
 
   return (
     <div className="flex flex-col md:flex-row gap-5 items-start">
@@ -244,12 +380,12 @@ export function PointOfSalePage({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nama atau kode menu..."
+              placeholder="Cari nama atau kode menu / paket..."
               className="w-full h-9 pl-10 pr-4 rounded-lg bg-white border border-[#E4E7EC] text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none focus:ring-2 focus:ring-[#0F5132]/15"
             />
           </div>
           <p className="text-[12.5px] text-[#6B7280] tabular-nums whitespace-nowrap">
-            {filteredItems.length} menu
+            {filteredItems.length} item
           </p>
         </div>
 
@@ -272,6 +408,21 @@ export function PointOfSalePage({
           >
             Semua
           </button>
+          {packages.length > 0 && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedCategory === PAKET_TAB_KEY}
+              onClick={() => setSelectedCategory(PAKET_TAB_KEY)}
+              className={`px-3 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedCategory === PAKET_TAB_KEY
+                  ? 'bg-[#0F5132] text-white'
+                  : 'bg-white border border-[#E4E7EC] text-[#4B5563] hover:bg-[#F2F4F7] hover:text-[#111827]'
+              }`}
+            >
+              Paket
+            </button>
+          )}
           {activeCategories.map((cat) => (
             <button
               key={cat.id}
@@ -290,10 +441,10 @@ export function PointOfSalePage({
           ))}
         </div>
 
-        {/* Compact Menu Grid */}
+        {/* Compact Menu & Paket Grid */}
         {filteredItems.length === 0 ? (
           <div className="bg-white border border-[#E4E7EC] rounded-xl p-10 text-center">
-            <p className="text-[14.5px] font-medium text-[#111827]">Menu tidak ditemukan</p>
+            <p className="text-[14.5px] font-medium text-[#111827]">Item tidak ditemukan</p>
             <p className="text-[13px] text-[#6B7280] mt-1">
               Ubah kata kunci pencarian atau pilih kategori lain.
             </p>
@@ -301,11 +452,10 @@ export function PointOfSalePage({
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3">
             {filteredItems.map((item) => {
-              const qtyInCart = getQtyInCart(item.id);
-              const catName = categoryMap[item.categoryId] || 'Umum';
+              const qtyInCart = getQtyInCart(item.key);
               return (
                 <button
-                  key={item.id}
+                  key={item.key}
                   type="button"
                   disabled={!item.available}
                   onClick={() => addToCart(item)}
@@ -322,17 +472,30 @@ export function PointOfSalePage({
                       <MenuImage
                         src={item.imageUrl}
                         alt={item.name}
-                        categoryLabel={catName}
+                        categoryLabel={item.categoryLabel}
                         className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                       />
                     </div>
                   )}
                   <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
                     <div>
-                      <p className="text-[11px] text-[#6B7280] truncate">{catName}</p>
+                      <p
+                        className={`text-[11px] truncate ${
+                          item.itemType === 'paket'
+                            ? 'text-[#0F5132] font-semibold'
+                            : 'text-[#6B7280]'
+                        }`}
+                      >
+                        {item.categoryLabel}
+                      </p>
                       <h3 className="font-display text-[13px] font-semibold text-[#111827] mt-0.5 leading-snug line-clamp-2">
                         {item.name}
                       </h3>
+                      {item.subtitle && (
+                        <p className="text-[11px] text-[#6B7280] mt-0.5 line-clamp-1">
+                          {item.subtitle}
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center justify-between gap-1.5 pt-0.5">
                       <span className="font-mono text-[12.5px] font-semibold tabular-nums text-[#0F5132]">
@@ -412,7 +575,11 @@ export function PointOfSalePage({
               <select
                 id="pos-order-type"
                 value={orderType}
-                onChange={(e) => setOrderType(e.target.value as OrderType)}
+                onChange={(e) => {
+                  const next = e.target.value as OrderType;
+                  setOrderType(next);
+                  if (next !== 'dine_in') setTableNumber('');
+                }}
                 className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] font-medium text-[#111827] focus:border-[#0F5132] focus:outline-none focus:ring-2 focus:ring-[#0F5132]/15 cursor-pointer"
               >
                 <option value="dine_in">Dine In (Makan di Tempat)</option>
@@ -446,25 +613,76 @@ export function PointOfSalePage({
               </div>
               {orderType === 'dine_in' ? (
                 <div>
-                  <label
-                    htmlFor="pos-table"
-                    className="block text-[12.5px] font-medium text-[#4B5563] mb-1"
-                  >
-                    Nomor Meja{' '}
-                    {settings.requireTableForDineIn && <span className="text-[#BE123C]">*</span>}
-                  </label>
-                  <input
-                    id="pos-table"
-                    type="text"
-                    required={settings.requireTableForDineIn}
-                    value={tableNumber}
-                    onChange={(e) => {
-                      setTableNumber(e.target.value);
-                      if (posError) setPosError('');
-                    }}
-                    placeholder="Contoh: Meja 04"
-                    className="w-full h-9 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
-                  />
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="pos-table"
+                      className="block text-[12.5px] font-medium text-[#4B5563]"
+                    >
+                      Nomor Meja{' '}
+                      {settings.requireTableForDineIn && <span className="text-[#BE123C]">*</span>}
+                    </label>
+                    {onOpenTableSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenTableSettings}
+                        className="text-[11.5px] font-medium text-[#0F5132] hover:underline cursor-pointer"
+                      >
+                        Atur Meja
+                      </button>
+                    )}
+                  </div>
+                  {activeTableOptions.length > 0 ? (
+                    <>
+                      <select
+                        id="pos-table"
+                        required={settings.requireTableForDineIn}
+                        value={tableNumber}
+                        onChange={(e) => {
+                          setTableNumber(e.target.value);
+                          if (posError) setPosError('');
+                        }}
+                        className="w-full h-9 px-2.5 rounded-lg bg-white border border-[#D0D5DD] text-[13px] text-[#111827] focus:border-[#0F5132] focus:outline-none cursor-pointer"
+                      >
+                        <option value="">
+                          {availableTableCount > 0
+                            ? 'Pilih nomor meja...'
+                            : 'Semua meja sedang terpakai'}
+                        </option>
+                        {activeTableOptions.map(({ table, occupancy }) => (
+                          <option
+                            key={table.id}
+                            value={table.number}
+                            disabled={occupancy.unavailable}
+                          >
+                            {occupancy.unavailable
+                              ? `${table.number} — ${occupancy.label}`
+                              : `${table.number} (${table.capacity} org)`}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                        {availableTableCount} tersedia · {unavailableTableCount} terpakai
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <input
+                        id="pos-table"
+                        type="text"
+                        required={settings.requireTableForDineIn}
+                        value={tableNumber}
+                        onChange={(e) => {
+                          setTableNumber(e.target.value);
+                          if (posError) setPosError('');
+                        }}
+                        placeholder="Contoh: Meja 04"
+                        className="w-full h-9 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                      />
+                      <p className="text-[11px] text-[#6B7280] mt-1">
+                        Belum ada daftar meja. Tambahkan di Pengaturan Nomor Meja.
+                      </p>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div>
@@ -530,20 +748,23 @@ export function PointOfSalePage({
               ) : (
                 <ul className="divide-y divide-[#F2F4F7] max-h-60 overflow-y-auto pr-1">
                   {cart.map((entry) => (
-                    <li key={entry.menuItem.id} className="py-2.5 flex items-start justify-between gap-3">
+                    <li key={entry.item.key} className="py-2.5 flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <p className="text-[13.5px] font-medium text-[#111827] truncate">
-                          {entry.menuItem.name}
+                          {entry.item.name}
                         </p>
                         <p className="text-[12px] font-mono tabular-nums text-[#6B7280]">
-                          {formatRupiah(entry.menuItem.price)}
+                          {entry.item.itemType === 'paket'
+                            ? `Paket ${entry.item.pax || 1} orang · `
+                            : ''}
+                          {formatRupiah(entry.item.price)}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => updateQty(entry.menuItem.id, -1)}
-                          aria-label={`Kurangi ${entry.menuItem.name}`}
+                          onClick={() => updateQty(entry.item.key, -1)}
+                          aria-label={`Kurangi ${entry.item.name}`}
                           className="w-7 h-7 rounded-md border border-[#E4E7EC] flex items-center justify-center text-[#4B5563] hover:bg-[#F2F4F7] cursor-pointer"
                         >
                           <Minus className="w-3.5 h-3.5" />
@@ -553,16 +774,16 @@ export function PointOfSalePage({
                         </span>
                         <button
                           type="button"
-                          onClick={() => updateQty(entry.menuItem.id, 1)}
-                          aria-label={`Tambah ${entry.menuItem.name}`}
+                          onClick={() => updateQty(entry.item.key, 1)}
+                          aria-label={`Tambah ${entry.item.name}`}
                           className="w-7 h-7 rounded-md border border-[#E4E7EC] flex items-center justify-center text-[#4B5563] hover:bg-[#F2F4F7] cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => removeFromCart(entry.menuItem.id)}
-                          aria-label={`Hapus ${entry.menuItem.name}`}
+                          onClick={() => removeFromCart(entry.item.key)}
+                          aria-label={`Hapus ${entry.item.name}`}
                           className="w-7 h-7 rounded-md flex items-center justify-center text-[#9CA3AF] hover:text-[#BE123C] cursor-pointer ml-0.5"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

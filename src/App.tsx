@@ -13,9 +13,12 @@ import type {
   MenuItem,
   Order,
   OrderStatus,
+  PackageRecord,
   PermissionAction,
   RoleDefinition,
   RouteKey,
+  TableRecord,
+  TableStatus,
   ToastMessage,
   UserAccount,
 } from './types';
@@ -25,8 +28,10 @@ import {
   INITIAL_EVENTS,
   INITIAL_MENU_ITEMS,
   INITIAL_ORDERS,
+  INITIAL_PACKAGES,
   INITIAL_ROLES,
   INITIAL_SETTINGS,
+  INITIAL_TABLES,
   INITIAL_USERS,
   MODULE_LIST,
 } from './data/mockData';
@@ -39,18 +44,23 @@ import {
   deleteCustomerDoc,
   deleteEventDoc,
   deleteMenuItemDoc,
+  deletePackageDoc,
   deleteRoleDoc,
   deleteStaffMemberDoc,
   deleteStaffUserDoc,
+  deleteTableDoc,
   ensureAdminAndWorkspace,
   importWorkspaceSnapshot,
   saveCategoryDoc,
   saveCustomerDoc,
   saveEventDoc,
   saveMenuItemDoc,
+  savePackageDoc,
   saveRoleDoc,
   saveStaffMemberDoc,
   saveStaffUserDoc,
+  saveTableDoc,
+  saveTablesBatchDoc,
   saveWorkspaceSettings,
   subscribeWorkspaceData,
   touchStaffUserLastActive,
@@ -58,9 +68,11 @@ import {
   updateEventStatusDoc,
   updateOrderStatusDoc,
   updateStaffMemberDoc,
+  updateTableStatusDoc,
   getOrderBySlugOrId,
 } from './lib/firestoreRepo';
 import { formatShortDate, getTodayIso } from './utils/format';
+import { normalizeTableNumber } from './utils/tableStatus';
 import {
   buildOrderSlug,
   doesOrderMatchSlug,
@@ -81,10 +93,14 @@ import { InputPesananPage } from './pages/InputPesananPage';
 import { RekapHarianPage } from './pages/RekapHarianPage';
 import { RekapEventPage } from './pages/RekapEventPage';
 import { RekapPesananPage } from './pages/RekapPesananPage';
+import { RekapMenuPage } from './pages/RekapMenuPage';
+import { RekapPaketPage } from './pages/RekapPaketPage';
 import { MenuMakananPage } from './pages/MenuMakananPage';
+import { PaketPage } from './pages/PaketPage';
 import { PelangganPage } from './pages/PelangganPage';
 import { PengaturanGlobalPage } from './pages/PengaturanGlobalPage';
 import { PengaturanPosPage } from './pages/PengaturanPosPage';
+import { PengaturanMejaPage } from './pages/PengaturanMejaPage';
 import { PengaturanPesananPage } from './pages/PengaturanPesananPage';
 import { PengaturanEventPage } from './pages/PengaturanEventPage';
 import { PengaturanInvoicePage } from './pages/PengaturanInvoicePage';
@@ -153,6 +169,8 @@ export default function App() {
   const [settings, setSettings] = useState<GlobalSettings>(DEFAULT_CONNECTED_SETTINGS);
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [menuItems, setMenuItems] = useState<MenuItem[]>(INITIAL_MENU_ITEMS);
+  const [packages, setPackages] = useState<PackageRecord[]>(INITIAL_PACKAGES);
+  const [tables, setTables] = useState<TableRecord[]>(INITIAL_TABLES);
   const [events, setEvents] = useState<EventRecord[]>(INITIAL_EVENTS);
   const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
   const [roles, setRoles] = useState<RoleDefinition[]>(INITIAL_ROLES);
@@ -233,6 +251,8 @@ export default function App() {
           onSettings: setSettings,
           onCategories: setCategories,
           onMenuItems: setMenuItems,
+          onPackages: setPackages,
+          onTables: setTables,
           onCustomers: setCustomers,
           onEvents: setEvents,
           onOrders: setOrders,
@@ -285,6 +305,32 @@ export default function App() {
       if (loggedInRole.permissions[mod.key]?.view) {
         allowed.add(mod.key);
       }
+    }
+    // Bagi role lama yang belum menyimpan izin eksplisit untuk rekap-menu / rekap-paket / paket,
+    // izinkan tampil mengikuti izin modul sejenis agar menu baru langsung terlihat.
+    if (
+      loggedInRole.permissions['rekap-menu'] === undefined &&
+      (allowed.has('rekap-harian') || allowed.has('rekap-event') || allowed.has('rekap-pesanan'))
+    ) {
+      allowed.add('rekap-menu');
+    }
+    if (
+      loggedInRole.permissions['rekap-paket'] === undefined &&
+      (allowed.has('rekap-harian') ||
+        allowed.has('rekap-event') ||
+        allowed.has('rekap-pesanan') ||
+        allowed.has('rekap-menu'))
+    ) {
+      allowed.add('rekap-paket');
+    }
+    if (loggedInRole.permissions.paket === undefined && allowed.has('menu-makanan')) {
+      allowed.add('paket');
+    }
+    if (
+      loggedInRole.permissions['pengaturan-meja'] === undefined &&
+      allowed.has('pengaturan-pos')
+    ) {
+      allowed.add('pengaturan-meja');
     }
     return allowed.size > 0 ? allowed : null;
   }, [loggedInUser, loggedInRole]);
@@ -430,17 +476,50 @@ export default function App() {
       ...order,
       slug: order.slug || buildOrderSlug(order, settings.invoicePrefix),
     };
+    const normTable =
+      orderWithSlug.orderType === 'dine_in' ? normalizeTableNumber(orderWithSlug.tableNumber) : '';
+    const matchedTable =
+      normTable !== ''
+        ? tables.find((t) => t.active && normalizeTableNumber(t.number) === normTable)
+        : undefined;
+
+    const orderTask = createOrderDoc(uid, orderWithSlug).then(async () => {
+      if (matchedTable) {
+        const notePrefix = orderWithSlug.source === 'pos' ? 'Order POS' : 'Pesanan';
+        await updateTableStatusDoc(matchedTable.id, 'dipesan', {
+          reservedBy: orderWithSlug.customerName || 'Pelanggan Umum',
+          reservedNote: `${notePrefix} ${orderWithSlug.code}`,
+          activeOrderId: orderWithSlug.id,
+        });
+      }
+    });
+
     runFirestoreAction(
-      createOrderDoc(uid, orderWithSlug),
-      `Pesanan ${orderWithSlug.code} disimpan ke database.`,
+      orderTask,
+      matchedTable
+        ? `Pesanan ${orderWithSlug.code} disimpan & ${matchedTable.number} ditandai dipesan.`
+        : `Pesanan ${orderWithSlug.code} disimpan ke database.`,
     );
   };
 
   const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
     if (!requireDatabaseConnection()) return;
+    const shouldRelease = status === 'Selesai' || status === 'Dibatalkan';
+    const linkedTables = shouldRelease
+      ? tables.filter((t) => t.activeOrderId === orderId && t.status !== 'reservasi')
+      : [];
+
+    const task = updateOrderStatusDoc(orderId, status).then(async () => {
+      for (const tbl of linkedTables) {
+        await updateTableStatusDoc(tbl.id, 'tersedia');
+      }
+    });
+
     runFirestoreAction(
-      updateOrderStatusDoc(orderId, status),
-      `Status pesanan diperbarui menjadi ${status}.`,
+      task,
+      linkedTables.length > 0
+        ? `Status pesanan diperbarui menjadi ${status} & ${linkedTables.map((t) => t.number).join(', ')} dikosongkan.`
+        : `Status pesanan diperbarui menjadi ${status}.`,
       'info',
     );
   };
@@ -529,6 +608,107 @@ export default function App() {
     runFirestoreAction(
       deleteMenuItemDoc(itemId),
       target ? `Menu "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Packages handlers
+  const handleSavePackage = (pkg: PackageRecord, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      savePackageDoc(uid, pkg, isNew),
+      isNew
+        ? `Paket "${pkg.name}" disimpan ke database.`
+        : `Perubahan paket "${pkg.name}" disimpan.`,
+    );
+  };
+
+  const handleTogglePackageAvailability = (packageId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = packages.find((p) => p.id === packageId);
+    if (!target) return;
+    runFirestoreAction(savePackageDoc(uid, { ...target, available: !target.available }, false));
+  };
+
+  const handleDeletePackage = async (packageId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = packages.find((p) => p.id === packageId);
+    const confirmed = await confirm({
+      title: 'Hapus Paket?',
+      message: 'Paket ini akan dihapus permanen dari daftar paket, kasir POS, dan input pesanan.',
+      detail: target ? `${target.name} (${target.code})` : undefined,
+      confirmLabel: 'Ya, Hapus Paket',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deletePackageDoc(packageId),
+      target ? `Paket "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Tables handlers
+  const handleSaveTable = (table: TableRecord, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveTableDoc(uid, table, isNew),
+      isNew
+        ? `Meja "${table.number}" disimpan ke database.`
+        : `Perubahan meja "${table.number}" disimpan.`,
+    );
+  };
+
+  const handleBulkCreateTables = (newTables: TableRecord[]) => {
+    if (!requireDatabaseConnection() || newTables.length === 0) return;
+    runFirestoreAction(
+      saveTablesBatchDoc(uid, newTables),
+      `${newTables.length} nomor meja baru berhasil ditambahkan.`,
+    );
+  };
+
+  const handleUpdateTableStatus = (
+    tableId: string,
+    status: TableStatus,
+    extra?: { reservedBy?: string; reservedNote?: string; activeOrderId?: string },
+  ) => {
+    if (!requireDatabaseConnection()) return;
+    const target = tables.find((t) => t.id === tableId);
+    const labelMap: Record<TableStatus, string> = {
+      tersedia: 'dikosongkan (Tersedia)',
+      dipesan: 'ditandai Dipesan',
+      reservasi: 'ditandai Reservasi',
+    };
+    runFirestoreAction(
+      updateTableStatusDoc(tableId, status, extra),
+      target ? `${target.number} ${labelMap[status]}.` : 'Status meja diperbarui.',
+      'info',
+    );
+  };
+
+  const handleToggleTableActive = (tableId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = tables.find((t) => t.id === tableId);
+    if (!target) return;
+    runFirestoreAction(saveTableDoc(uid, { ...target, active: !target.active }, false));
+  };
+
+  const handleDeleteTable = async (tableId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = tables.find((t) => t.id === tableId);
+    const confirmed = await confirm({
+      title: 'Hapus Nomor Meja?',
+      message: 'Nomor meja ini akan dihapus permanen dari daftar meja dan pilihan kasir.',
+      detail: target ? target.number : undefined,
+      confirmLabel: 'Ya, Hapus Meja',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteTableDoc(tableId),
+      target ? `Meja "${target.number}" dihapus dari database.` : undefined,
       'info',
     );
   };
@@ -786,7 +966,9 @@ export default function App() {
       : (activeRoute === 'dashboard' ||
           activeRoute === 'rekap-harian' ||
           activeRoute === 'rekap-pesanan' ||
-          activeRoute === 'rekap-event') &&
+          activeRoute === 'rekap-event' ||
+          activeRoute === 'rekap-menu' ||
+          activeRoute === 'rekap-paket') &&
         (!allowedRoutes || allowedRoutes.has('pos'))
       ? { label: 'Buka POS', onClick: () => navigateRoute('pos') }
       : undefined;
@@ -834,22 +1016,33 @@ export default function App() {
             <PointOfSalePage
               categories={categories}
               menuItems={menuItems}
+              packages={packages}
               events={events}
               customers={customers}
+              tables={tables}
+              orders={orders}
               ordersCount={orders.length}
               settings={settings}
               cashierName={activeUserName}
               onCreateOrder={handleCreateOrder}
               onOpenReceipt={setReceiptOrder}
+              onOpenTableSettings={
+                !allowedRoutes || allowedRoutes.has('pengaturan-meja')
+                  ? () => navigateRoute('pengaturan-meja')
+                  : undefined
+              }
             />
           )}
 
           {activeRoute === 'input-pesanan' && (
             <InputPesananPage
               menuItems={menuItems}
+              packages={packages}
               categories={categories}
               events={events}
               customers={customers}
+              tables={tables}
+              orders={orders}
               ordersCount={orders.length}
               settings={settings}
               cashierName={activeUserName}
@@ -861,6 +1054,7 @@ export default function App() {
           {activeRoute === 'rekap-harian' && (
             <RekapHarianPage
               orders={orders}
+              settings={settings}
               onOpenReceipt={setReceiptOrder}
               onOpenInvoice={setInvoiceOrder}
             />
@@ -882,9 +1076,27 @@ export default function App() {
             <RekapPesananPage
               orders={orders}
               events={events}
+              settings={settings}
               onUpdateStatus={handleUpdateOrderStatus}
               onOpenReceipt={setReceiptOrder}
               onOpenInvoice={setInvoiceOrder}
+            />
+          )}
+
+          {activeRoute === 'rekap-menu' && (
+            <RekapMenuPage
+              orders={orders}
+              menuItems={menuItems}
+              categories={categories}
+              settings={settings}
+            />
+          )}
+
+          {activeRoute === 'rekap-paket' && (
+            <RekapPaketPage
+              orders={orders}
+              packages={packages}
+              settings={settings}
             />
           )}
 
@@ -897,6 +1109,16 @@ export default function App() {
               onToggleAvailability={handleToggleMenuAvailability}
               onDeleteItem={(id) => void handleDeleteMenuItem(id)}
               onNavigate={navigateRoute}
+            />
+          )}
+
+          {activeRoute === 'paket' && (
+            <PaketPage
+              packages={packages}
+              menuItems={menuItems}
+              onSavePackage={handleSavePackage}
+              onToggleAvailability={handleTogglePackageAvailability}
+              onDeletePackage={(id) => void handleDeletePackage(id)}
             />
           )}
 
@@ -925,6 +1147,19 @@ export default function App() {
               onSaveSettings={(next) =>
                 handleSaveSettings(next, 'Pengaturan Point of Sale berhasil disimpan.')
               }
+              onNavigate={navigateRoute}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-meja' && (
+            <PengaturanMejaPage
+              tables={tables}
+              orders={orders}
+              onSaveTable={handleSaveTable}
+              onBulkCreateTables={handleBulkCreateTables}
+              onUpdateTableStatus={handleUpdateTableStatus}
+              onToggleActive={handleToggleTableActive}
+              onDeleteTable={(id) => void handleDeleteTable(id)}
             />
           )}
 
@@ -1003,6 +1238,8 @@ export default function App() {
                 settings,
                 categories,
                 menuItems,
+                packages,
+                tables,
                 events,
                 orders,
                 customers,

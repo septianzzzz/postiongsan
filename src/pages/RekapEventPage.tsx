@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Calendar, MapPin, Plus, X } from 'lucide-react';
+import { Calendar, Download, MapPin, Plus, X } from 'lucide-react';
 import type { EventRecord, EventStatus, GlobalSettings, Order } from '../types';
-import { formatOrderType, formatRupiah, formatShortDate, getTodayIso } from '../utils/format';
+import { downloadCsv, formatOrderType, formatRupiah, formatShortDate, getTodayIso } from '../utils/format';
+import { downloadRekapEventDetailPdf } from '../utils/rekapPdf';
 
 interface RekapEventPageProps {
   events: EventRecord[];
@@ -59,6 +60,34 @@ export function RekapEventPage({
   const [formError, setFormError] = useState('');
 
   const selectedDetail = eventStats.find((s) => s.event.id === selectedEventId) || filteredStats[0];
+
+  const handleExportEventCsv = () => {
+    if (!selectedDetail) return;
+    const safeEventName = selectedDetail.event.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadCsv(
+      `rekap-event-${safeEventName}.csv`,
+      ['Kode', 'Tanggal', 'Jam', 'Pelanggan', 'Jenis Pesanan', 'Pembayaran', 'Status', 'Total'],
+      selectedDetail.orders.map((o) => [
+        o.code,
+        o.date,
+        o.time,
+        o.customerName,
+        formatOrderType(o.orderType),
+        o.paymentMethod,
+        o.status,
+        o.total,
+      ]),
+    );
+  };
+
+  const handleExportEventPdf = () => {
+    if (!selectedDetail) return;
+    downloadRekapEventDetailPdf({
+      event: selectedDetail.event,
+      orders: selectedDetail.orders,
+      settings,
+    });
+  };
 
   const handleSubmitEvent = (e: React.FormEvent) => {
     e.preventDefault();
@@ -240,11 +269,33 @@ export function RekapEventPage({
                 <p className="text-[13px] text-[#4B5563] mt-2">{selectedDetail.event.description}</p>
               )}
             </div>
-            <div className="text-left sm:text-right shrink-0">
-              <p className="text-[12px] text-[#6B7280]">Total Pendapatan Event</p>
-              <p className="font-mono text-[19px] font-semibold tabular-nums text-[#0F5132]">
-                {formatRupiah(selectedDetail.revenue)}
-              </p>
+            <div className="flex flex-col sm:items-end gap-2 shrink-0">
+              <div className="text-left sm:text-right">
+                <p className="text-[12px] text-[#6B7280]">Total Pendapatan Event</p>
+                <p className="font-mono text-[19px] font-semibold tabular-nums text-[#0F5132]">
+                  {formatRupiah(selectedDetail.revenue)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportEventCsv}
+                  disabled={selectedDetail.orders.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-50 text-[12px] font-medium text-[#111827] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Unduh CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportEventPdf}
+                  disabled={selectedDetail.orders.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#0F5132] hover:bg-[#0B3E26] disabled:opacity-50 text-[12px] font-medium text-white cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Unduh PDF</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -255,7 +306,6 @@ export function RekapEventPage({
                   <th className="py-3 px-5">Kode</th>
                   <th className="py-3 px-4">Pelanggan</th>
                   <th className="py-3 px-4">Jenis</th>
-                  <th className="py-3 px-4">Item</th>
                   <th className="py-3 px-4 text-right">Total</th>
                   <th className="py-3 px-5 text-right">Aksi</th>
                 </tr>
@@ -263,7 +313,7 @@ export function RekapEventPage({
               <tbody className="divide-y divide-[#F2F4F7] text-[13.5px]">
                 {selectedDetail.orders.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-8 px-5 text-center text-[#6B7280]">
+                    <td colSpan={5} className="py-8 px-5 text-center text-[#6B7280]">
                       Belum ada pesanan yang dikaitkan ke event ini. Anda dapat mengaitkan event dari
                       halaman Point of Sale atau Input Pesanan.
                     </td>
@@ -276,9 +326,6 @@ export function RekapEventPage({
                       </td>
                       <td className="py-3 px-4 text-[#111827]">{order.customerName}</td>
                       <td className="py-3 px-4 text-[#4B5563]">{formatOrderType(order.orderType)}</td>
-                      <td className="py-3 px-4 text-[#4B5563] truncate max-w-[260px]">
-                        {order.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
-                      </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-[#111827]">
                         {formatRupiah(order.total)}
                       </td>
