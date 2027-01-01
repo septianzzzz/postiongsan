@@ -8,11 +8,13 @@ import type {
   MenuItem,
   Order,
   OrderType,
+  PackageItem,
   PackageRecord,
   PaymentMethod,
   TableRecord,
 } from '../types';
-import { formatRupiah, generateOrderCode, getCurrentTime, getTodayIso } from '../utils/format';
+import { formatRupiah, getCurrentTime, getTodayIso } from '../utils/format';
+import { SYSTEM_CODE_PREFIXES, generateUniqueOrderCode } from '../utils/codeGenerator';
 import {
   getTableOccupancy,
   normalizeTableNumber,
@@ -33,6 +35,7 @@ interface CatalogItem {
   imageUrl?: string;
   available: boolean;
   pax?: number;
+  packageItems?: PackageItem[];
   subtitle?: string;
 }
 
@@ -50,7 +53,7 @@ interface PointOfSalePageProps {
   customers: Customer[];
   tables: TableRecord[];
   orders: Order[];
-  ordersCount: number;
+  lastOrderSeq?: number;
   settings: GlobalSettings;
   cashierName: string;
   onCreateOrder: (order: Order) => void;
@@ -69,7 +72,7 @@ export function PointOfSalePage({
   customers,
   tables,
   orders,
-  ordersCount,
+  lastOrderSeq = 0,
   settings,
   cashierName,
   onCreateOrder,
@@ -118,13 +121,19 @@ export function PointOfSalePage({
     [categories],
   );
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const activeTableOptions = useMemo(
     () =>
       sortTablesNaturally(tables.filter((t) => t.active)).map((table) => ({
         table,
-        occupancy: getTableOccupancy(table, orders),
+        occupancy: getTableOccupancy(table, orders, nowMs),
       })),
-    [tables, orders],
+    [tables, orders, nowMs],
   );
 
   const availableTableCount = activeTableOptions.filter((x) => !x.occupancy.unavailable).length;
@@ -178,6 +187,11 @@ export function PointOfSalePage({
           imageUrl: pkg.imageUrl,
           available: pkg.available,
           pax: safePax,
+          packageItems: pkg.items.map((it) => ({
+            menuItemId: it.menuItemId,
+            name: it.name,
+            qty: Math.max(1, it.qty || 1),
+          })),
           subtitle: contentsSummary,
         };
       });
@@ -320,14 +334,16 @@ export function PointOfSalePage({
 
     const activePrefix =
       settings.enableEventLinking && eventId
-        ? settings.eventOrderCodePrefix
-        : settings.orderCodePrefix;
-    const code = generateOrderCode(activePrefix, ordersCount);
+        ? SYSTEM_CODE_PREFIXES.eventOrder
+        : SYSTEM_CODE_PREFIXES.posOrder;
+    const code = generateUniqueOrderCode(activePrefix, orders, lastOrderSeq);
+    const todayIso = getTodayIso();
     const newOrder: Order = {
       id: `ord-${Date.now()}`,
       code,
       source: 'pos',
-      date: getTodayIso(),
+      inputDate: todayIso,
+      date: todayIso,
       time: getCurrentTime(),
       orderType,
       customerName: customerName.trim() || 'Pelanggan Umum',
@@ -340,6 +356,7 @@ export function PointOfSalePage({
         itemType: entry.item.itemType,
         packageId: entry.item.itemType === 'paket' ? entry.item.id : undefined,
         packagePax: entry.item.itemType === 'paket' ? entry.item.pax : undefined,
+        packageItems: entry.item.itemType === 'paket' ? entry.item.packageItems : undefined,
         name: entry.item.name,
         categoryName: entry.item.itemType === 'paket' ? 'Paket' : entry.item.categoryLabel,
         price: entry.item.price,
@@ -535,11 +552,12 @@ export function PointOfSalePage({
               </h2>
               <p className="text-[12.5px] text-[#6B7280] tabular-nums mt-0.5">
                 Kode berikutnya:{' '}
-                {generateOrderCode(
+                {generateUniqueOrderCode(
                   settings.enableEventLinking && eventId
-                    ? settings.eventOrderCodePrefix
-                    : settings.orderCodePrefix,
-                  ordersCount,
+                    ? SYSTEM_CODE_PREFIXES.eventOrder
+                    : SYSTEM_CODE_PREFIXES.posOrder,
+                  orders,
+                  lastOrderSeq,
                 )}
               </p>
             </div>

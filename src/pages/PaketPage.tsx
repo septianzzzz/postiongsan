@@ -2,12 +2,14 @@ import { useMemo, useRef, useState } from 'react';
 import { FolderOpen, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import type { GlobalSettings, MenuItem, PackageItem, PackageRecord } from '../types';
 import { formatRupiah } from '../utils/format';
+import { generateUniquePackageCode } from '../utils/codeGenerator';
 import { MenuImage } from '../components/MenuImage';
 import { FileBrowserPickerModal } from '../components/FileBrowserPickerModal';
 import { uploadImageToFileBrowser } from '../utils/filebrowserStorage';
 
 interface PaketPageProps {
   packages: PackageRecord[];
+  lastPackageSeq?: number;
   menuItems: MenuItem[];
   settings: GlobalSettings;
   onSavePackage: (pkg: PackageRecord, isNew: boolean) => void;
@@ -30,6 +32,7 @@ function summarizeContents(items: PackageItem[]): string {
 
 export function PaketPage({
   packages,
+  lastPackageSeq = 0,
   menuItems,
   settings,
   onSavePackage,
@@ -117,7 +120,7 @@ export function PaketPage({
   const openCreateModal = () => {
     setEditingPkg(null);
     setName('');
-    setCode(`PK-${String(packages.length + 1).padStart(3, '0')}`);
+    setCode(generateUniquePackageCode(packages, lastPackageSeq));
     setPaxInput('10');
     setPrice('');
     setPricePerPaxInput('');
@@ -262,7 +265,7 @@ export function PaketPage({
     setFormError('');
     const saved: PackageRecord = {
       id: editingPkg ? editingPkg.id : `pkg-${Date.now()}`,
-      code: code.trim() || `PK-${String(packages.length + 1).padStart(3, '0')}`,
+      code: editingPkg ? editingPkg.code : generateUniquePackageCode(packages, lastPackageSeq),
       name: name.trim(),
       pax: Math.max(1, Math.min(10000, parsedPax)),
       price: Math.max(0, parsedPrice),
@@ -639,14 +642,16 @@ export function PaketPage({
                 </div>
                 <div>
                   <label htmlFor="pk-code" className="block text-[13px] font-medium text-[#374151] mb-1">
-                    Kode
+                    Kode Paket <span className="text-[11px] font-normal text-[#6B7280]">(Otomatis)</span>
                   </label>
                   <input
                     id="pk-code"
                     type="text"
                     value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] font-mono text-[13.5px] focus:border-[#0F5132] focus:outline-none"
+                    readOnly
+                    aria-readonly="true"
+                    title="Kode dibuat otomatis oleh sistem dan tidak dapat diubah"
+                    className="w-full h-10 px-3 rounded-lg border border-[#E4E7EC] bg-[#F8F9FA] text-[#6B7280] font-mono text-[13.5px] cursor-not-allowed select-all focus:outline-none"
                   />
                 </div>
               </div>

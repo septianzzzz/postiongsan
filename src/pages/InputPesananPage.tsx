@@ -9,13 +9,15 @@ import type {
   Order,
   OrderStatus,
   OrderType,
+  PackageItem,
   PackageRecord,
   PaymentMethod,
   PaymentType,
   RouteKey,
   TableRecord,
 } from '../types';
-import { formatOrderType, formatRupiah, generateOrderCode, getCurrentTime, getTodayIso } from '../utils/format';
+import { formatOrderType, formatRupiah, getCurrentTime, getTodayIso } from '../utils/format';
+import { SYSTEM_CODE_PREFIXES, generateUniqueOrderCode } from '../utils/codeGenerator';
 import {
   getTableOccupancy,
   normalizeTableNumber,
@@ -38,6 +40,7 @@ interface SelectableOrderItem {
   categoryName: string;
   price: number;
   pax?: number;
+  packageItems?: PackageItem[];
 }
 
 interface InputPesananPageProps {
@@ -48,7 +51,7 @@ interface InputPesananPageProps {
   customers: Customer[];
   tables: TableRecord[];
   orders: Order[];
-  ordersCount: number;
+  lastOrderSeq?: number;
   settings: GlobalSettings;
   cashierName: string;
   onCreateOrder: (order: Order) => void;
@@ -57,6 +60,7 @@ interface InputPesananPageProps {
 
 const STATUS_OPTIONS: OrderStatus[] = ['Menunggu', 'Diproses', 'Selesai'];
 const PAYMENT_METHODS: PaymentMethod[] = ['Tunai', 'QRIS', 'Transfer Bank', 'Kartu Debit'];
+const getDefaultDateTimeLocal = () => `${getTodayIso()}T${getCurrentTime()}`;
 
 export function InputPesananPage({
   menuItems,
@@ -66,7 +70,7 @@ export function InputPesananPage({
   customers,
   tables,
   orders,
-  ordersCount,
+  lastOrderSeq = 0,
   settings,
   cashierName,
   onCreateOrder,
@@ -79,13 +83,35 @@ export function InputPesananPage({
     [categories],
   );
 
-  const activeTableOptions = useMemo(
+  const [orderDateTime, setOrderDateTime] = useState(() => getDefaultDateTimeLocal());
+  const todayIso = getTodayIso();
+  const [rawSelectedOrderDate] = orderDateTime.split('T');
+  const isOrderToday =
+    !rawSelectedOrderDate || !/^\d{4}-\d{2}-\d{2}$/.test(rawSelectedOrderDate)
+      ? true
+      : rawSelectedOrderDate === todayIso;
+
+  const rawTableOptions = useMemo(
     () =>
       sortTablesNaturally(tables.filter((t) => t.active)).map((table) => ({
         table,
         occupancy: getTableOccupancy(table, orders),
       })),
     [tables, orders],
+  );
+  const activeTableOptions = useMemo(
+    () =>
+      isOrderToday
+        ? rawTableOptions
+        : rawTableOptions.map(({ table }) => ({
+            table,
+            occupancy: {
+              status: 'tersedia' as const,
+              unavailable: false,
+              label: 'Tersedia',
+            },
+          })),
+    [isOrderToday, rawTableOptions],
   );
   const availableTableCount = activeTableOptions.filter((x) => !x.occupancy.unavailable).length;
   const unavailableTableCount = activeTableOptions.length - availableTableCount;
@@ -111,6 +137,11 @@ export function InputPesananPage({
         categoryName: 'Paket',
         price: pkg.price,
         pax: Math.max(1, pkg.pax || 1),
+        packageItems: pkg.items.map((it) => ({
+          menuItemId: it.menuItemId,
+          name: it.name,
+          qty: Math.max(1, it.qty || 1),
+        })),
       });
     }
     return map;
@@ -130,7 +161,7 @@ export function InputPesananPage({
     [settings.enabledPaymentMethods],
   );
 
-  const [orderDate, setOrderDate] = useState(getTodayIso());
+  const [inputDate, setInputDate] = useState(() => getTodayIso());
   const [orderType, setOrderType] = useState<OrderType | ''>('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -226,6 +257,10 @@ export function InputPesananPage({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(orderDateTime)) {
+      setFormError('Mohon isi tanggal dan jam pesanan terlebih dahulu.');
+      return;
+    }
     if (!orderType) {
       setFormError('Mohon pilih jenis pesanan terlebih dahulu.');
       return;
@@ -270,17 +305,25 @@ export function InputPesananPage({
     }
     setFormError('');
 
+    const [rawOrderDate, rawOrderTime] = orderDateTime.split('T');
+    const finalOrderDate =
+      rawOrderDate && /^\d{4}-\d{2}-\d{2}$/.test(rawOrderDate) ? rawOrderDate : getTodayIso();
+    const finalOrderTime =
+      rawOrderTime && /^\d{2}:\d{2}/.test(rawOrderTime) ? rawOrderTime.slice(0, 5) : getCurrentTime();
+    const todayIso = getTodayIso();
+
     const activePrefix =
       settings.enableEventLinking && eventId
-        ? settings.eventOrderCodePrefix
-        : settings.orderInputCodePrefix;
-    const code = generateOrderCode(activePrefix, ordersCount);
+        ? SYSTEM_CODE_PREFIXES.eventOrder
+        : SYSTEM_CODE_PREFIXES.inputOrder;
+    const code = generateUniqueOrderCode(activePrefix, orders, lastOrderSeq);
     const newOrder: Order = {
       id: `ord-${Date.now()}`,
       code,
       source: 'input_pesanan',
-      date: orderDate || getTodayIso(),
-      time: getCurrentTime(),
+      inputDate: todayIso,
+      date: finalOrderDate,
+      time: finalOrderTime,
       orderType,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim() || undefined,
@@ -292,6 +335,7 @@ export function InputPesananPage({
         itemType: item.itemType,
         packageId: item.itemType === 'paket' ? item.id : undefined,
         packagePax: item.itemType === 'paket' ? item.pax : undefined,
+        packageItems: item.itemType === 'paket' ? item.packageItems : undefined,
         name: item.name,
         categoryName: item.categoryName,
         price: item.price,
@@ -313,6 +357,8 @@ export function InputPesananPage({
     };
 
     onCreateOrder(newOrder);
+    setInputDate(todayIso);
+    setOrderDateTime(getDefaultDateTimeLocal());
     setOrderType('');
     setCustomerName('');
     setCustomerPhone('');
@@ -359,19 +405,44 @@ export function InputPesananPage({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="ip-date" className="block text-[13px] font-medium text-[#374151] mb-1.5">
-                Tanggal Pesanan
+              <label htmlFor="ip-input-date" className="block text-[13px] font-medium text-[#374151] mb-1.5">
+                Tanggal Input
               </label>
               <input
-                id="ip-date"
+                id="ip-input-date"
                 type="date"
-                value={orderDate}
-                onChange={(e) => setOrderDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] text-[#111827] tabular-nums focus:border-[#0F5132] focus:outline-none"
+                value={inputDate}
+                readOnly
+                disabled
+                aria-readonly="true"
+                className="w-full h-10 px-3 rounded-lg bg-[#F8F9FA] border border-[#E4E7EC] text-[14px] text-[#4B5563] tabular-nums cursor-not-allowed select-none opacity-100"
               />
+              <p className="text-[11.5px] text-[#6B7280] mt-1">
+                Otomatis sesuai tanggal penginputan data (tidak dapat diubah).
+              </p>
             </div>
 
             <div>
+              <label htmlFor="ip-datetime" className="block text-[13px] font-medium text-[#374151] mb-1.5">
+                Tanggal &amp; Jam Pesanan <span className="text-[#BE123C]">*</span>
+              </label>
+              <input
+                id="ip-datetime"
+                type="datetime-local"
+                required
+                value={orderDateTime}
+                onChange={(e) => {
+                  setOrderDateTime(e.target.value);
+                  if (formError) setFormError('');
+                }}
+                className="w-full h-10 px-3 rounded-lg bg-white border border-[#D0D5DD] text-[14px] text-[#111827] tabular-nums focus:border-[#0F5132] focus:outline-none"
+              />
+              <p className="text-[11.5px] text-[#6B7280] mt-1">
+                Dapat diubah sesuai tanggal dan jam pesanan pelanggan.
+              </p>
+            </div>
+
+            <div className="sm:col-span-2">
               <label htmlFor="ip-type" className="block text-[13px] font-medium text-[#374151] mb-1.5">
                 Jenis Pesanan
               </label>
@@ -439,7 +510,9 @@ export function InputPesananPage({
                       ))}
                     </select>
                     <p className="text-[11.5px] text-[#6B7280] mt-1 tabular-nums">
-                      {availableTableCount} meja tersedia · {unavailableTableCount} terpakai/reservasi
+                      {isOrderToday
+                        ? `${availableTableCount} meja tersedia · ${unavailableTableCount} terpakai/reservasi`
+                        : `Semua meja (${activeTableOptions.length}) tersedia karena tanggal pesanan bukan hari ini.`}
                     </p>
                   </>
                 ) : (
@@ -804,11 +877,12 @@ export function InputPesananPage({
               Ringkasan Pesanan
             </h2>
             <p className="text-[12.5px] font-mono tabular-nums text-[#6B7280] mt-0.5">
-              {generateOrderCode(
+              {generateUniqueOrderCode(
                 settings.enableEventLinking && eventId
-                  ? settings.eventOrderCodePrefix
-                  : settings.orderInputCodePrefix,
-                ordersCount,
+                  ? SYSTEM_CODE_PREFIXES.eventOrder
+                  : SYSTEM_CODE_PREFIXES.inputOrder,
+                orders,
+                lastOrderSeq,
               )}{' '}
               · {orderType ? formatOrderType(orderType) : 'Belum dipilih'}
             </p>

@@ -1,5 +1,6 @@
-import type { GlobalSettings, Order } from '../types';
+import type { GlobalSettings, Order, PackageRecord } from '../types';
 import { formatOrderType, formatRupiah, formatShortDate } from './format';
+import { resolveOrderItemPackageContents } from './packageDisplay';
 import { formatInvoiceNumber } from '../components/InvoiceDocument';
 import { getPublicInvoiceUrl } from './invoiceSlug';
 
@@ -50,12 +51,19 @@ export function formatWhatsAppMessage(
   template: string | undefined,
   order: Order,
   settings: GlobalSettings,
+  packages?: PackageRecord[],
 ): string {
   const rawTemplate = template?.trim() ? template : DEFAULT_WHATSAPP_MESSAGE_FORMAT;
 
   const invoiceNo = formatInvoiceNumber(order.code, settings.invoicePrefix);
   const itemsText = order.items
-    .map((item) => `- ${item.qty}x ${item.name} (${formatRupiah(item.price * item.qty)})`)
+    .map((item) => {
+      const baseLine = `- ${item.qty}x ${item.name} (${formatRupiah(item.price * item.qty)})`;
+      const packageContents = resolveOrderItemPackageContents(item, packages);
+      if (packageContents.length === 0) return baseLine;
+      const subLines = packageContents.map((sub) => `  • ${sub.qty}x ${sub.name}`).join('\n');
+      return `${baseLine}\n${subLines}`;
+    })
     .join('\n');
 
   const infoMeja =
@@ -68,8 +76,14 @@ export function formatWhatsAppMessage(
       ? `💳 *Pembayaran Transfer Bank*:\n${settings.invoiceBankName} - *${settings.invoiceBankAccount}*\na.n. ${settings.invoiceBankHolder || settings.businessName}`
       : '';
 
-  const isPaid = order.status === 'Selesai' || order.paymentType === 'lunas';
-  const displayStatus = isPaid ? 'Lunas' : order.status;
+  const isPaid =
+    order.paymentType !== 'sebagian' &&
+    (order.status === 'Selesai' || order.paymentType === 'lunas');
+  const displayStatus = isPaid
+    ? 'Lunas'
+    : order.paymentType === 'sebagian'
+    ? 'Sebagian'
+    : order.status;
 
   const invoiceUrl = getPublicInvoiceUrl(order, settings.invoicePrefix);
 
@@ -165,8 +179,12 @@ export function generateSampleWhatsAppMessage(
   return formatWhatsAppMessage(template, sampleOrder, settings);
 }
 
-export function buildWhatsAppShareUrl(order: Order, settings: GlobalSettings): string {
-  const message = formatWhatsAppMessage(settings.whatsappMessageFormat, order, settings);
+export function buildWhatsAppShareUrl(
+  order: Order,
+  settings: GlobalSettings,
+  packages?: PackageRecord[],
+): string {
+  const message = formatWhatsAppMessage(settings.whatsappMessageFormat, order, settings, packages);
   const cleanPhone = (order.customerPhone || '').replace(/[^0-9]/g, '');
 
   if (cleanPhone) {
@@ -177,7 +195,11 @@ export function buildWhatsAppShareUrl(order: Order, settings: GlobalSettings): s
   return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
 
-export function openWhatsAppShare(order: Order, settings: GlobalSettings): void {
-  const url = buildWhatsAppShareUrl(order, settings);
+export function openWhatsAppShare(
+  order: Order,
+  settings: GlobalSettings,
+  packages?: PackageRecord[],
+): void {
+  const url = buildWhatsAppShareUrl(order, settings, packages);
   window.open(url, '_blank', 'noopener,noreferrer');
 }

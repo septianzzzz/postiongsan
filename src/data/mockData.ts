@@ -1,8 +1,11 @@
 import type {
+  CalendarEventRecord,
   Category,
   Customer,
+  EquipmentNeed,
   EventRecord,
   GlobalSettings,
+  IngredientRecord,
   MenuItem,
   Order,
   PackageRecord,
@@ -26,6 +29,9 @@ export const MODULE_LIST: Array<{ key: RouteKey; label: string; group: string }>
   { key: 'menu-makanan', label: 'Menu Makanan', group: 'Katalog' },
   { key: 'paket', label: 'Paket', group: 'Katalog' },
   { key: 'pelanggan', label: 'Pelanggan', group: 'Katalog' },
+  { key: 'lain-bahan', label: 'Bahan', group: 'Lain-lain' },
+  { key: 'lain-kalender', label: 'Kalender', group: 'Lain-lain' },
+  { key: 'lain-perlengkapan', label: 'List Kebutuhan Perlengkapan', group: 'Lain-lain' },
   { key: 'pengaturan-global', label: 'Pengaturan Global', group: 'Pengaturan' },
   { key: 'pengaturan-pos', label: 'Pengaturan Point of Sale', group: 'Pengaturan' },
   { key: 'pengaturan-meja', label: 'Pengaturan Nomor Meja', group: 'Pengaturan' },
@@ -33,6 +39,8 @@ export const MODULE_LIST: Array<{ key: RouteKey; label: string; group: string }>
   { key: 'pengaturan-event', label: 'Pengaturan Event', group: 'Pengaturan' },
   { key: 'pengaturan-invoice', label: 'Pengaturan Invoice', group: 'Pengaturan' },
   { key: 'pengaturan-menu', label: 'Pengaturan Menu Makanan', group: 'Pengaturan' },
+  { key: 'pengaturan-bahan', label: 'Pengaturan Bahan', group: 'Pengaturan' },
+  { key: 'pengaturan-perlengkapan', label: 'Pengaturan List Kebutuhan Perlengkapan', group: 'Pengaturan' },
   { key: 'pengaturan-user', label: 'User', group: 'Pengaturan' },
   { key: 'pengaturan-role', label: 'Modul Role User', group: 'Pengaturan' },
   { key: 'pengaturan-database', label: 'Database & Storage', group: 'Pengaturan' },
@@ -90,6 +98,36 @@ export const INITIAL_SETTINGS: GlobalSettings = {
   storageMaxFileSizeMb: 5,
   storageAllowedFormats: ['PNG', 'JPG', 'WEBP'],
   storageAutoCompress: true,
+  ingredientCategories: [
+    'Bahan Pokok',
+    'Protein & Lauk',
+    'Sayur & Bumbu',
+    'Minuman',
+    'Kemasan',
+    'Lainnya',
+  ],
+  ingredientUnits: ['kg', 'gram', 'liter', 'ml', 'pcs', 'pack', 'ikat', 'dus'],
+  defaultIngredientCategory: 'Bahan Pokok',
+  defaultIngredientUnit: 'kg',
+  defaultIngredientMinStock: 5,
+  ingredientStockStep: 1,
+  showIngredientLowStockAlert: true,
+  equipmentCategories: [
+    'Alat Masak',
+    'Peralatan Saji',
+    'Perlengkapan Event',
+    'Kemasan & Kebersihan',
+    'Elektronik',
+    'Lainnya',
+  ],
+  equipmentUnits: ['unit', 'pcs', 'set', 'lusin', 'pack', 'box'],
+  defaultEquipmentCategory: 'Alat Masak',
+  defaultEquipmentUnit: 'unit',
+  defaultEquipmentPriority: 'Sedang',
+  defaultEquipmentStatus: 'Perlu Dibeli',
+  hideCompletedEquipmentByDefault: false,
+  requireEquipmentEstimatedPrice: false,
+  tableAreas: ['Indoor', 'Outdoor', 'VIP'],
 };
 
 export const INITIAL_CATEGORIES: Category[] = [];
@@ -101,3 +139,7 @@ export const INITIAL_ROLES: RoleDefinition[] = [];
 export const INITIAL_USERS: UserAccount[] = [];
 export const INITIAL_CUSTOMERS: Customer[] = [];
 export const INITIAL_TABLES: TableRecord[] = [];
+export const INITIAL_INGREDIENTS: IngredientRecord[] = [];
+export const INITIAL_CALENDAR_EVENTS: CalendarEventRecord[] = [];
+export const INITIAL_EQUIPMENT_NEEDS: EquipmentNeed[] = [];
+

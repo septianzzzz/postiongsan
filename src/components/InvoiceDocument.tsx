@@ -1,5 +1,6 @@
-import type { EventRecord, GlobalSettings, Order } from '../types';
+import type { EventRecord, GlobalSettings, Order, PackageRecord } from '../types';
 import { formatOrderType, formatRupiah, formatShortDate } from '../utils/format';
+import { resolveOrderItemPackageContents } from '../utils/packageDisplay';
 
 export function formatInvoiceNumber(orderCode: string, prefix: string): string {
   const cleanPrefix = (prefix || 'INV').trim().toUpperCase();
@@ -11,6 +12,7 @@ interface InvoiceDocumentProps {
   order: Order;
   settings: GlobalSettings;
   events: EventRecord[];
+  packages?: PackageRecord[];
   variant?: 'modal' | 'a4';
 }
 
@@ -18,6 +20,7 @@ export function InvoiceDocument({
   order,
   settings,
   events,
+  packages,
   variant = 'modal',
 }: InvoiceDocumentProps) {
   const linkedEvent = order.eventId ? events.find((e) => e.id === order.eventId) : undefined;
@@ -29,7 +32,11 @@ export function InvoiceDocument({
     settings.address ||
     '-';
   const totalItemCount = order.items.reduce((sum, item) => sum + item.qty, 0);
-  const isPaid = order.status === 'Selesai';
+  const isPaid = order.paymentType !== 'sebagian' && order.status === 'Selesai';
+  const hasSettlementInfo =
+    order.settlementAmount !== undefined ||
+    Boolean(order.settlementDate) ||
+    Boolean(order.settlementNote?.trim());
   const isA4 = variant === 'a4';
 
   return (
@@ -89,7 +96,11 @@ export function InvoiceDocument({
                 isPaid ? 'text-[#15803D]' : 'text-[#B45309]'
               }`}
             >
-              {isPaid ? 'Lunas' : `Status: ${order.status}`}
+              {isPaid
+                ? 'Lunas'
+                : order.paymentType === 'sebagian'
+                ? 'Status: Sebagian'
+                : `Status: ${order.status}`}
             </p>
           </div>
         </div>
@@ -164,31 +175,43 @@ export function InvoiceDocument({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F2F4F7]">
-              {order.items.map((item, idx) => (
-                <tr key={`${item.menuItemId}-${idx}`}>
-                  <td className="py-3 px-4">
-                    <p className="font-medium text-[#111827]">{item.name}</p>
-                    {item.note && <p className="text-[11.5px] text-[#6B7280]">{item.note}</p>}
-                  </td>
-                  <td className="py-3 px-3 text-center font-mono tabular-nums text-[#4B5563]">
-                    {item.qty}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-[#4B5563]">
-                    {formatRupiah(item.price)}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-[#111827]">
-                    {formatRupiah(item.price * item.qty)}
-                  </td>
-                </tr>
-              ))}
+              {order.items.map((item, idx) => {
+                const packageContents = resolveOrderItemPackageContents(item, packages);
+                return (
+                  <tr key={`${item.menuItemId}-${idx}`}>
+                    <td className="py-3 px-4 align-top">
+                      <p className="font-medium text-[#111827]">{item.name}</p>
+                      {packageContents.length > 0 && (
+                        <ul className="mt-1.5 pl-3 border-l-2 border-[#E4E7EC] space-y-0.5 text-[12px] text-[#4B5563]">
+                          {packageContents.map((sub, sIdx) => (
+                            <li key={`${sub.menuItemId}-${sIdx}`}>
+                              {sub.qty}× {sub.name}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {item.note && <p className="text-[11.5px] text-[#6B7280] mt-1">{item.note}</p>}
+                    </td>
+                    <td className="py-3 px-3 text-center align-top font-mono tabular-nums text-[#4B5563]">
+                      {item.qty}
+                    </td>
+                    <td className="py-3 px-3 text-right align-top font-mono tabular-nums text-[#4B5563]">
+                      {formatRupiah(item.price)}
+                    </td>
+                    <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-medium text-[#111827]">
+                      {formatRupiah(item.price * item.qty)}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
 
         {/* Totals */}
         <div className="flex flex-col sm:flex-row justify-between gap-6 items-start">
-          {/* Bank Info */}
-          <div className="text-[12.5px] space-y-2 flex-1 min-w-0">
+          {/* Bank Info & Settlement Info */}
+          <div className="text-[12.5px] space-y-2.5 flex-1 min-w-0">
             {settings.invoiceShowBankInfo && settings.invoiceBankAccount && (
               <div className="p-3.5 rounded-lg bg-[#F8F9FA] border border-[#E4E7EC]">
                 <p className="font-semibold text-[#111827] mb-1">Informasi Transfer</p>
@@ -199,6 +222,35 @@ export function InvoiceDocument({
                   </span>
                 </p>
                 <p className="text-[#6B7280]">a.n. {settings.invoiceBankHolder}</p>
+              </div>
+            )}
+            {hasSettlementInfo && (
+              <div className="p-3.5 rounded-lg bg-[#ECFDF5]/60 border border-[#A7F3D0] space-y-1.5">
+                <p className="font-semibold text-[#0F5132]">Informasi Pelunasan</p>
+                <dl className="space-y-1 text-[12.5px]">
+                  {order.settlementAmount !== undefined && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#4B5563] shrink-0">Nominal</dt>
+                      <dd className="font-mono tabular-nums font-semibold text-[#111827]">
+                        {formatRupiah(order.settlementAmount)}
+                      </dd>
+                    </div>
+                  )}
+                  {order.settlementDate && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#4B5563] shrink-0">Tanggal Pelunasan</dt>
+                      <dd className="tabular-nums font-medium text-[#111827]">
+                        {formatShortDate(order.settlementDate)}
+                      </dd>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[#4B5563] shrink-0">Keterangan</dt>
+                    <dd className="text-[#111827] text-right">
+                      {order.settlementNote?.trim() || '-'}
+                    </dd>
+                  </div>
+                </dl>
               </div>
             )}
             {settings.invoiceTerms && (

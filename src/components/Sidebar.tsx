@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ClipboardPlus,
   FileBarChart2,
+  Layers,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -39,6 +40,12 @@ const REKAP_ITEMS: Array<{ key: RouteKey; label: string }> = [
   { key: 'rekap-paket', label: 'Rekap Paket' },
 ];
 
+const LAIN_ITEMS: Array<{ key: RouteKey; label: string }> = [
+  { key: 'lain-bahan', label: 'Bahan' },
+  { key: 'lain-kalender', label: 'Kalender' },
+  { key: 'lain-perlengkapan', label: 'List Kebutuhan Perlengkapan' },
+];
+
 const PENGATURAN_ITEMS: Array<{ key: RouteKey; label: string }> = [
   { key: 'pengaturan-global', label: 'Pengaturan Global' },
   { key: 'pengaturan-pos', label: 'Pengaturan Point of Sale' },
@@ -47,6 +54,8 @@ const PENGATURAN_ITEMS: Array<{ key: RouteKey; label: string }> = [
   { key: 'pengaturan-event', label: 'Pengaturan Event' },
   { key: 'pengaturan-invoice', label: 'Pengaturan Invoice' },
   { key: 'pengaturan-menu', label: 'Pengaturan Menu Makanan' },
+  { key: 'pengaturan-bahan', label: 'Pengaturan Bahan' },
+  { key: 'pengaturan-perlengkapan', label: 'Pengaturan List Kebutuhan Perlengkapan' },
   { key: 'pengaturan-user', label: 'User' },
   { key: 'pengaturan-role', label: 'Modul Role User' },
   { key: 'pengaturan-database', label: 'Database & Storage' },
@@ -69,17 +78,24 @@ export function Sidebar({
 }: SidebarProps) {
   const canView = (key: RouteKey) => !allowedRoutes || allowedRoutes.has(key);
   const visibleRekapItems = REKAP_ITEMS.filter((item) => canView(item.key));
+  const visibleLainItems = LAIN_ITEMS.filter((item) => canView(item.key));
   const visiblePengaturanItems = PENGATURAN_ITEMS.filter((item) => canView(item.key));
 
   const isRekapActive = visibleRekapItems.some((item) => item.key === activeRoute);
+  const isLainActive = visibleLainItems.some((item) => item.key === activeRoute);
   const isPengaturanActive = visiblePengaturanItems.some((item) => item.key === activeRoute);
 
   const [rekapOpen, setRekapOpen] = useState(true);
+  const [lainOpen, setLainOpen] = useState(isLainActive);
   const [pengaturanOpen, setPengaturanOpen] = useState(isPengaturanActive);
 
   useEffect(() => {
     if (isRekapActive) setRekapOpen(true);
   }, [isRekapActive]);
+
+  useEffect(() => {
+    if (isLainActive) setLainOpen(true);
+  }, [isLainActive]);
 
   useEffect(() => {
     if (isPengaturanActive) setPengaturanOpen(true);
@@ -247,6 +263,49 @@ export function Sidebar({
             <Users className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
             <span>Pelanggan</span>
           </button>
+        )}
+
+        {/* Dropdown: Lain-lain */}
+        {visibleLainItems.length > 0 && (
+          <div className="pt-0.5">
+            <button
+              type="button"
+              onClick={() => setLainOpen((prev) => !prev)}
+              aria-expanded={lainOpen}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[14px] font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                isLainActive && !lainOpen
+                  ? 'bg-[#EBF3EE] text-[#0F5132]'
+                  : isLainActive
+                  ? 'text-[#111827]'
+                  : 'text-[#4B5563] hover:bg-[#F2F4F7] hover:text-[#111827]'
+              }`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <Layers className="w-[18px] h-[18px] shrink-0" strokeWidth={1.8} />
+                <span>Lain-lain</span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 shrink-0 text-[#6B7280] transition-transform duration-150 ${
+                  lainOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {lainOpen && (
+              <div className="mt-1 space-y-0.5">
+                {visibleLainItems.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => handleSelect(item.key)}
+                    className={`${subItemClass(activeRoute === item.key)} cursor-pointer`}
+                    aria-current={activeRoute === item.key ? 'page' : undefined}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {/* Dropdown: Pengaturan */}

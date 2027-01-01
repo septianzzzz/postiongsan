@@ -5,15 +5,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
+  CalendarEventRecord,
   Category,
   Customer,
+  EquipmentNeed,
   EventRecord,
   EventStatus,
   GlobalSettings,
+  IngredientRecord,
   MenuItem,
   Order,
   OrderStatus,
   PackageRecord,
+  PaymentType,
   PermissionAction,
   RoleDefinition,
   RouteKey,
@@ -23,9 +27,12 @@ import type {
   UserAccount,
 } from './types';
 import {
+  INITIAL_CALENDAR_EVENTS,
   INITIAL_CATEGORIES,
   INITIAL_CUSTOMERS,
+  INITIAL_EQUIPMENT_NEEDS,
   INITIAL_EVENTS,
+  INITIAL_INGREDIENTS,
   INITIAL_MENU_ITEMS,
   INITIAL_ORDERS,
   INITIAL_PACKAGES,
@@ -40,9 +47,12 @@ import {
   applyPermissionToggle,
   clearAllWorkspaceData,
   createOrderDoc,
+  deleteCalendarEventDoc,
   deleteCategoryDoc,
   deleteCustomerDoc,
+  deleteEquipmentNeedDoc,
   deleteEventDoc,
+  deleteIngredientDoc,
   deleteMenuItemDoc,
   deletePackageDoc,
   deleteRoleDoc,
@@ -51,9 +61,12 @@ import {
   deleteTableDoc,
   ensureAdminAndWorkspace,
   importWorkspaceSnapshot,
+  saveCalendarEventDoc,
   saveCategoryDoc,
   saveCustomerDoc,
+  saveEquipmentNeedDoc,
   saveEventDoc,
+  saveIngredientDoc,
   saveMenuItemDoc,
   savePackageDoc,
   saveRoleDoc,
@@ -72,7 +85,7 @@ import {
   getOrderBySlugOrId,
 } from './lib/firestoreRepo';
 import { formatShortDate, getTodayIso } from './utils/format';
-import { normalizeTableNumber } from './utils/tableStatus';
+import { isOrderBlockingNow, normalizeTableNumber } from './utils/tableStatus';
 import {
   buildOrderSlug,
   doesOrderMatchSlug,
@@ -80,6 +93,13 @@ import {
 } from './utils/invoiceSlug';
 import { extractRouteFromLocation, syncAppUrl } from './utils/appRoutes';
 import { syncBrowserTabBranding } from './utils/browserBranding';
+import {
+  INITIAL_CODE_COUNTERS,
+  SYSTEM_CODE_PREFIXES,
+  generateUniqueMenuCode,
+  generateUniquePackageCode,
+  type CodeCounters,
+} from './utils/codeGenerator';
 import { Sidebar } from './components/Sidebar';
 import { ROUTE_META, TopHeader } from './components/TopHeader';
 import { ReceiptModal } from './components/ReceiptModal';
@@ -99,6 +119,9 @@ import { RekapPaketPage } from './pages/RekapPaketPage';
 import { MenuMakananPage } from './pages/MenuMakananPage';
 import { PaketPage } from './pages/PaketPage';
 import { PelangganPage } from './pages/PelangganPage';
+import { BahanPage } from './pages/BahanPage';
+import { KalenderPage } from './pages/KalenderPage';
+import { PerlengkapanPage } from './pages/PerlengkapanPage';
 import { PengaturanGlobalPage } from './pages/PengaturanGlobalPage';
 import { PengaturanPosPage } from './pages/PengaturanPosPage';
 import { PengaturanMejaPage } from './pages/PengaturanMejaPage';
@@ -106,6 +129,8 @@ import { PengaturanPesananPage } from './pages/PengaturanPesananPage';
 import { PengaturanEventPage } from './pages/PengaturanEventPage';
 import { PengaturanInvoicePage } from './pages/PengaturanInvoicePage';
 import { PengaturanMenuPage } from './pages/PengaturanMenuPage';
+import { PengaturanBahanPage } from './pages/PengaturanBahanPage';
+import { PengaturanPerlengkapanPage } from './pages/PengaturanPerlengkapanPage';
 import { PengaturanUserPage } from './pages/PengaturanUserPage';
 import { PengaturanRolePage } from './pages/PengaturanRolePage';
 import {
@@ -168,6 +193,7 @@ export default function App() {
 
   // Seluruh data disinkronkan langsung dengan Cloud Firestore
   const [settings, setSettings] = useState<GlobalSettings>(DEFAULT_CONNECTED_SETTINGS);
+  const [codeCounters, setCodeCounters] = useState<CodeCounters>(INITIAL_CODE_COUNTERS);
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [menuItems, setMenuItems] = useState<MenuItem[]>(INITIAL_MENU_ITEMS);
   const [packages, setPackages] = useState<PackageRecord[]>(INITIAL_PACKAGES);
@@ -177,6 +203,9 @@ export default function App() {
   const [roles, setRoles] = useState<RoleDefinition[]>(INITIAL_ROLES);
   const [users, setUsers] = useState<UserAccount[]>(INITIAL_USERS);
   const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
+  const [ingredients, setIngredients] = useState<IngredientRecord[]>(INITIAL_INGREDIENTS);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventRecord[]>(INITIAL_CALENDAR_EVENTS);
+  const [equipmentNeeds, setEquipmentNeeds] = useState<EquipmentNeed[]>(INITIAL_EQUIPMENT_NEEDS);
 
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
@@ -250,6 +279,7 @@ export default function App() {
       try {
         unsubscribeData = subscribeWorkspaceData({
           onSettings: setSettings,
+          onCodeCounters: setCodeCounters,
           onCategories: setCategories,
           onMenuItems: setMenuItems,
           onPackages: setPackages,
@@ -262,6 +292,9 @@ export default function App() {
             setUsers(list);
             setUsersSnapshotLoaded(true);
           },
+          onIngredients: setIngredients,
+          onCalendarEvents: setCalendarEvents,
+          onEquipmentNeeds: setEquipmentNeeds,
         });
       } catch (err) {
         if (!cancelled) {
@@ -333,6 +366,36 @@ export default function App() {
     ) {
       allowed.add('pengaturan-meja');
     }
+    if (
+      loggedInRole.permissions['lain-bahan'] === undefined &&
+      (allowed.has('menu-makanan') || allowed.has('pengaturan-global'))
+    ) {
+      allowed.add('lain-bahan');
+    }
+    if (
+      loggedInRole.permissions['lain-kalender'] === undefined &&
+      (allowed.has('rekap-event') || allowed.has('menu-makanan') || allowed.has('pengaturan-global'))
+    ) {
+      allowed.add('lain-kalender');
+    }
+    if (
+      loggedInRole.permissions['lain-perlengkapan'] === undefined &&
+      (allowed.has('menu-makanan') || allowed.has('pengaturan-global'))
+    ) {
+      allowed.add('lain-perlengkapan');
+    }
+    if (
+      loggedInRole.permissions['pengaturan-bahan'] === undefined &&
+      (allowed.has('pengaturan-menu') || allowed.has('pengaturan-global'))
+    ) {
+      allowed.add('pengaturan-bahan');
+    }
+    if (
+      loggedInRole.permissions['pengaturan-perlengkapan'] === undefined &&
+      (allowed.has('pengaturan-menu') || allowed.has('pengaturan-global'))
+    ) {
+      allowed.add('pengaturan-perlengkapan');
+    }
     return allowed.size > 0 ? allowed : null;
   }, [loggedInUser, loggedInRole]);
 
@@ -372,7 +435,7 @@ export default function App() {
   }
 
   const runFirestoreAction = (
-    task: Promise<void>,
+    task: Promise<unknown>,
     successMessage?: string,
     tone: ToastMessage['tone'] = 'success',
   ) => {
@@ -458,6 +521,7 @@ export default function App() {
           loading={fetchingPublicOrder && !activeOrder}
           settings={settings}
           events={events}
+          packages={packages}
         />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -488,52 +552,97 @@ export default function App() {
     if (!requireDatabaseConnection()) return;
     const orderWithSlug: Order = {
       ...order,
-      slug: order.slug || buildOrderSlug(order, settings.invoicePrefix),
+      slug: order.slug || buildOrderSlug(order, SYSTEM_CODE_PREFIXES.invoice),
     };
+    const shouldLockTableNow =
+      orderWithSlug.source === 'pos' || isOrderBlockingNow(orderWithSlug);
     const normTable =
-      orderWithSlug.orderType === 'dine_in' ? normalizeTableNumber(orderWithSlug.tableNumber) : '';
+      orderWithSlug.orderType === 'dine_in' && shouldLockTableNow
+        ? normalizeTableNumber(orderWithSlug.tableNumber)
+        : '';
     const matchedTable =
       normTable !== ''
         ? tables.find((t) => t.active && normalizeTableNumber(t.number) === normTable)
         : undefined;
 
-    const orderTask = createOrderDoc(uid, orderWithSlug).then(async () => {
+    const orderTask = createOrderDoc(
+      uid,
+      orderWithSlug,
+      orders,
+      SYSTEM_CODE_PREFIXES.invoice,
+    ).then(async (savedOrder) => {
+      setReceiptOrder((prev) => (prev && prev.id === savedOrder.id ? savedOrder : prev));
       if (matchedTable) {
-        const notePrefix = orderWithSlug.source === 'pos' ? 'Order POS' : 'Pesanan';
+        const notePrefix = savedOrder.source === 'pos' ? 'Order POS' : 'Pesanan';
         await updateTableStatusDoc(matchedTable.id, 'dipesan', {
-          reservedBy: orderWithSlug.customerName || 'Pelanggan Umum',
-          reservedNote: `${notePrefix} ${orderWithSlug.code}`,
-          activeOrderId: orderWithSlug.id,
+          reservedBy: savedOrder.customerName || 'Pelanggan Umum',
+          reservedNote: `${notePrefix} ${savedOrder.code}`,
+          activeOrderId: savedOrder.id,
         });
+      }
+      if (matchedTable) {
+        showToast(
+          `Pesanan ${savedOrder.code} disimpan & ${matchedTable.number} ditandai dipesan.`,
+        );
+      } else {
+        showToast(`Pesanan ${savedOrder.code} disimpan ke database.`);
       }
     });
 
-    runFirestoreAction(
-      orderTask,
-      matchedTable
-        ? `Pesanan ${orderWithSlug.code} disimpan & ${matchedTable.number} ditandai dipesan.`
-        : `Pesanan ${orderWithSlug.code} disimpan ke database.`,
-    );
+    runFirestoreAction(orderTask);
   };
 
-  const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
+  const handleUpdateOrderPaymentStatus = (
+    orderId: string,
+    payload: {
+      paymentType: PaymentType;
+      settlementAmount?: number;
+      settlementNote?: string;
+      settlementDate?: string;
+    },
+  ) => {
     if (!requireDatabaseConnection()) return;
-    const shouldRelease = status === 'Selesai' || status === 'Dibatalkan';
+    const nextStatus: OrderStatus = payload.paymentType === 'lunas' ? 'Selesai' : 'Diproses';
+    const shouldRelease = nextStatus === 'Selesai';
     const linkedTables = shouldRelease
       ? tables.filter((t) => t.activeOrderId === orderId && t.status !== 'reservasi')
       : [];
 
-    const task = updateOrderStatusDoc(orderId, status).then(async () => {
+    const task = updateOrderStatusDoc(orderId, {
+      status: nextStatus,
+      paymentType: payload.paymentType,
+      settlementAmount: payload.settlementAmount,
+      settlementNote: payload.settlementNote,
+      settlementDate: payload.settlementDate,
+    }).then(async () => {
       for (const tbl of linkedTables) {
         await updateTableStatusDoc(tbl.id, 'tersedia');
       }
+      const applyUpdate = (prev: Order | null): Order | null => {
+        if (!prev || prev.id !== orderId) return prev;
+        if (payload.paymentType === 'sebagian') {
+          const { settlementAmount: _a, settlementNote: _n, settlementDate: _d, ...rest } = prev;
+          return { ...rest, status: nextStatus, paymentType: 'sebagian' };
+        }
+        return {
+          ...prev,
+          status: nextStatus,
+          paymentType: 'lunas',
+          settlementAmount: payload.settlementAmount ?? prev.settlementAmount,
+          settlementNote: payload.settlementNote?.trim() || undefined,
+          settlementDate: payload.settlementDate ?? prev.settlementDate,
+        };
+      };
+      setInvoiceOrder(applyUpdate);
+      setReceiptOrder(applyUpdate);
     });
 
+    const statusLabel = payload.paymentType === 'lunas' ? 'Lunas' : 'Sebagian';
     runFirestoreAction(
       task,
       linkedTables.length > 0
-        ? `Status pesanan diperbarui menjadi ${status} & ${linkedTables.map((t) => t.number).join(', ')} dikosongkan.`
-        : `Status pesanan diperbarui menjadi ${status}.`,
+        ? `Status pembayaran diperbarui menjadi ${statusLabel} & ${linkedTables.map((t) => t.number).join(', ')} dikosongkan.`
+        : `Status pembayaran diperbarui menjadi ${statusLabel}.`,
       'info',
     );
   };
@@ -592,11 +701,21 @@ export default function App() {
   // Menu items handlers
   const handleSaveMenuItem = (item: MenuItem, isNew: boolean) => {
     if (!requireDatabaseConnection()) return;
+    const existing = !isNew ? menuItems.find((m) => m.id === item.id) : undefined;
+    const safeItem: MenuItem = {
+      ...item,
+      code: isNew
+        ? generateUniqueMenuCode(menuItems, codeCounters.lastMenuSeq)
+        : existing?.code || item.code,
+    };
     runFirestoreAction(
-      saveMenuItemDoc(uid, item, isNew),
-      isNew
-        ? `Menu "${item.name}" disimpan ke database.`
-        : `Perubahan menu "${item.name}" disimpan.`,
+      saveMenuItemDoc(uid, safeItem, isNew, menuItems).then((assignedCode) => {
+        showToast(
+          isNew
+            ? `Menu "${safeItem.name}" (${assignedCode}) disimpan ke database.`
+            : `Perubahan menu "${safeItem.name}" disimpan.`,
+        );
+      }),
     );
   };
 
@@ -629,11 +748,21 @@ export default function App() {
   // Packages handlers
   const handleSavePackage = (pkg: PackageRecord, isNew: boolean) => {
     if (!requireDatabaseConnection()) return;
+    const existing = !isNew ? packages.find((p) => p.id === pkg.id) : undefined;
+    const safePkg: PackageRecord = {
+      ...pkg,
+      code: isNew
+        ? generateUniquePackageCode(packages, codeCounters.lastPackageSeq)
+        : existing?.code || pkg.code,
+    };
     runFirestoreAction(
-      savePackageDoc(uid, pkg, isNew),
-      isNew
-        ? `Paket "${pkg.name}" disimpan ke database.`
-        : `Perubahan paket "${pkg.name}" disimpan.`,
+      savePackageDoc(uid, safePkg, isNew, packages).then((assignedCode) => {
+        showToast(
+          isNew
+            ? `Paket "${safePkg.name}" (${assignedCode}) disimpan ke database.`
+            : `Perubahan paket "${safePkg.name}" disimpan.`,
+        );
+      }),
     );
   };
 
@@ -863,6 +992,94 @@ export default function App() {
     );
   };
 
+  // Bahan handlers
+  const handleSaveIngredient = (item: IngredientRecord, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveIngredientDoc(uid, item, isNew),
+      isNew ? `Bahan "${item.name}" disimpan ke database.` : `Data bahan "${item.name}" diperbarui.`,
+    );
+  };
+
+  const handleDeleteIngredient = async (ingredientId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = ingredients.find((i) => i.id === ingredientId);
+    const confirmed = await confirm({
+      title: 'Hapus Bahan?',
+      message: 'Data bahan yang dihapus tidak dapat dikembalikan lagi.',
+      detail: target ? target.name : undefined,
+      confirmLabel: 'Ya, Hapus Bahan',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteIngredientDoc(ingredientId),
+      target ? `Bahan "${target.name}" dihapus dari database.` : undefined,
+      'info',
+    );
+  };
+
+  // Kalender handlers
+  const handleSaveCalendarEvent = (entry: CalendarEventRecord, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveCalendarEventDoc(uid, entry, isNew),
+      isNew
+        ? `Agenda "${entry.title}" disimpan ke kalender.`
+        : `Agenda "${entry.title}" diperbarui.`,
+    );
+  };
+
+  const handleDeleteCalendarEvent = async (entryId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = calendarEvents.find((c) => c.id === entryId);
+    const confirmed = await confirm({
+      title: 'Hapus Agenda Kalender?',
+      message: 'Agenda ini akan dihapus permanen dari kalender.',
+      detail: target ? target.title : undefined,
+      confirmLabel: 'Ya, Hapus Agenda',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteCalendarEventDoc(entryId),
+      target ? `Agenda "${target.title}" dihapus dari kalender.` : undefined,
+      'info',
+    );
+  };
+
+  // Kebutuhan perlengkapan handlers
+  const handleSaveEquipmentNeed = (item: EquipmentNeed, isNew: boolean) => {
+    if (!requireDatabaseConnection()) return;
+    runFirestoreAction(
+      saveEquipmentNeedDoc(uid, item, isNew),
+      isNew
+        ? `Perlengkapan "${item.name}" ditambahkan ke daftar kebutuhan.`
+        : `Data perlengkapan "${item.name}" diperbarui.`,
+    );
+  };
+
+  const handleDeleteEquipmentNeed = async (equipmentId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = equipmentNeeds.find((e) => e.id === equipmentId);
+    const confirmed = await confirm({
+      title: 'Hapus Kebutuhan Perlengkapan?',
+      message: 'Item perlengkapan ini akan dihapus dari daftar kebutuhan.',
+      detail: target ? target.name : undefined,
+      confirmLabel: 'Ya, Hapus Perlengkapan',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+
+    runFirestoreAction(
+      deleteEquipmentNeedDoc(equipmentId),
+      target ? `Perlengkapan "${target.name}" dihapus dari daftar.` : undefined,
+      'info',
+    );
+  };
+
   // Users handlers
   const handleSaveUser = (user: UserAccount, isNew: boolean) => {
     if (!requireDatabaseConnection()) return;
@@ -1053,7 +1270,7 @@ export default function App() {
               customers={customers}
               tables={tables}
               orders={orders}
-              ordersCount={orders.length}
+              lastOrderSeq={codeCounters.lastOrderSeq}
               settings={settings}
               cashierName={activeUserName}
               onCreateOrder={handleCreateOrder}
@@ -1075,7 +1292,7 @@ export default function App() {
               customers={customers}
               tables={tables}
               orders={orders}
-              ordersCount={orders.length}
+              lastOrderSeq={codeCounters.lastOrderSeq}
               settings={settings}
               cashierName={activeUserName}
               onCreateOrder={handleCreateOrder}
@@ -1109,7 +1326,7 @@ export default function App() {
               orders={orders}
               events={events}
               settings={settings}
-              onUpdateStatus={handleUpdateOrderStatus}
+              onUpdatePaymentStatus={handleUpdateOrderPaymentStatus}
               onOpenReceipt={setReceiptOrder}
               onOpenInvoice={setInvoiceOrder}
             />
@@ -1136,6 +1353,8 @@ export default function App() {
             <MenuMakananPage
               categories={categories}
               menuItems={menuItems}
+              ingredients={ingredients}
+              lastMenuSeq={codeCounters.lastMenuSeq}
               settings={settings}
               onSaveItem={handleSaveMenuItem}
               onToggleAvailability={handleToggleMenuAvailability}
@@ -1147,6 +1366,7 @@ export default function App() {
           {activeRoute === 'paket' && (
             <PaketPage
               packages={packages}
+              lastPackageSeq={codeCounters.lastPackageSeq}
               menuItems={menuItems}
               settings={settings}
               onSavePackage={handleSavePackage}
@@ -1160,6 +1380,35 @@ export default function App() {
               customers={customers}
               onSaveCustomer={handleSaveCustomer}
               onDeleteCustomer={(id) => void handleDeleteCustomer(id)}
+            />
+          )}
+
+          {activeRoute === 'lain-bahan' && (
+            <BahanPage
+              ingredients={ingredients}
+              settings={settings}
+              onSaveIngredient={handleSaveIngredient}
+              onDeleteIngredient={(id) => void handleDeleteIngredient(id)}
+            />
+          )}
+
+          {activeRoute === 'lain-kalender' && (
+            <KalenderPage
+              calendarEvents={calendarEvents}
+              events={events}
+              orders={orders}
+              onSaveCalendarEvent={handleSaveCalendarEvent}
+              onDeleteCalendarEvent={(id) => void handleDeleteCalendarEvent(id)}
+              onOpenReceipt={setReceiptOrder}
+            />
+          )}
+
+          {activeRoute === 'lain-perlengkapan' && (
+            <PerlengkapanPage
+              equipmentNeeds={equipmentNeeds}
+              settings={settings}
+              onSaveEquipmentNeed={handleSaveEquipmentNeed}
+              onDeleteEquipmentNeed={(id) => void handleDeleteEquipmentNeed(id)}
             />
           )}
 
@@ -1188,6 +1437,10 @@ export default function App() {
             <PengaturanMejaPage
               tables={tables}
               orders={orders}
+              settings={settings}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Daftar area / lokasi meja berhasil disimpan.')
+              }
               onSaveTable={handleSaveTable}
               onBulkCreateTables={handleBulkCreateTables}
               onUpdateTableStatus={handleUpdateTableStatus}
@@ -1243,6 +1496,26 @@ export default function App() {
             />
           )}
 
+          {activeRoute === 'pengaturan-bahan' && (
+            <PengaturanBahanPage
+              settings={settings}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan bahan berhasil disimpan.')
+              }
+              onNavigate={navigateRoute}
+            />
+          )}
+
+          {activeRoute === 'pengaturan-perlengkapan' && (
+            <PengaturanPerlengkapanPage
+              settings={settings}
+              onSaveSettings={(next) =>
+                handleSaveSettings(next, 'Pengaturan list kebutuhan perlengkapan berhasil disimpan.')
+              }
+              onNavigate={navigateRoute}
+            />
+          )}
+
           {activeRoute === 'pengaturan-user' && (
             <PengaturanUserPage
               users={users}
@@ -1279,6 +1552,9 @@ export default function App() {
                 customers,
                 roles,
                 users,
+                ingredients,
+                calendarEvents,
+                equipmentNeeds,
               }}
               isCloudConnected={isCloudConnected}
               cloudUserEmail={loggedInUser ? `Staf: ${loggedInUser.username}` : null}
@@ -1296,6 +1572,7 @@ export default function App() {
         order={receiptOrder}
         settings={settings}
         events={events}
+        packages={packages}
         onClose={() => setReceiptOrder(null)}
         onSwitchToInvoice={(order) => {
           setReceiptOrder(null);
@@ -1307,6 +1584,7 @@ export default function App() {
         order={invoiceOrder}
         settings={settings}
         events={events}
+        packages={packages}
         onClose={() => setInvoiceOrder(null)}
         onSwitchToReceipt={(order) => {
           setInvoiceOrder(null);

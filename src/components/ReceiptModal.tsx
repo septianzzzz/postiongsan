@@ -1,12 +1,14 @@
 import { FileSpreadsheet, MessageCircle, Printer, X } from 'lucide-react';
-import type { EventRecord, GlobalSettings, Order } from '../types';
+import type { EventRecord, GlobalSettings, Order, PackageRecord } from '../types';
 import { formatOrderType, formatRupiah, formatShortDate } from '../utils/format';
+import { resolveOrderItemPackageContents } from '../utils/packageDisplay';
 import { openWhatsAppShare } from '../utils/whatsappMessage';
 
 interface ReceiptModalProps {
   order: Order | null;
   settings: GlobalSettings;
   events: EventRecord[];
+  packages?: PackageRecord[];
   onClose: () => void;
   onSwitchToInvoice?: (order: Order) => void;
 }
@@ -15,12 +17,14 @@ export function ReceiptModal({
   order,
   settings,
   events,
+  packages,
   onClose,
   onSwitchToInvoice,
 }: ReceiptModalProps) {
   if (!order) return null;
 
   const eventName = order.eventId ? events.find((e) => e.id === order.eventId)?.name : undefined;
+  const createdDate = order.inputDate || order.date;
 
   return (
     <div
@@ -66,6 +70,10 @@ export function ReceiptModal({
           <dl className="py-4 space-y-1.5 text-[13px] border-b border-dashed border-[#D0D5DD]">
             <div className="flex justify-between gap-4">
               <dt className="text-[#6B7280]">Tanggal</dt>
+              <dd className="text-[#111827] tabular-nums">{formatShortDate(createdDate)}</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-[#6B7280]">Tanggal Pesanan</dt>
               <dd className="text-[#111827] tabular-nums">
                 {formatShortDate(order.date)} · {order.time}
               </dd>
@@ -109,20 +117,32 @@ export function ReceiptModal({
           </dl>
 
           <div className="py-4 space-y-2.5 border-b border-dashed border-[#D0D5DD]">
-            {order.items.map((item, idx) => (
-              <div key={`${item.menuItemId}-${idx}`} className="flex items-start justify-between gap-4 text-[13px]">
-                <div className="min-w-0">
-                  <p className="text-[#111827] font-medium">{item.name}</p>
-                  <p className="text-[12px] text-[#6B7280] tabular-nums">
-                    {item.qty} × {formatRupiah(item.price)}
-                    {item.note ? ` · ${item.note}` : ''}
-                  </p>
+            {order.items.map((item, idx) => {
+              const packageContents = resolveOrderItemPackageContents(item, packages);
+              return (
+                <div key={`${item.menuItemId}-${idx}`} className="flex items-start justify-between gap-4 text-[13px]">
+                  <div className="min-w-0">
+                    <p className="text-[#111827] font-medium">{item.name}</p>
+                    <p className="text-[12px] text-[#6B7280] tabular-nums">
+                      {item.qty} × {formatRupiah(item.price)}
+                      {item.note ? ` · ${item.note}` : ''}
+                    </p>
+                    {packageContents.length > 0 && (
+                      <ul className="mt-1 pl-2.5 border-l-2 border-[#E4E7EC] space-y-0.5 text-[11.5px] text-[#4B5563]">
+                        {packageContents.map((sub, sIdx) => (
+                          <li key={`${sub.menuItemId}-${sIdx}`}>
+                            {sub.qty}× {sub.name}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <span className="font-mono tabular-nums text-[#111827] shrink-0">
+                    {formatRupiah(item.price * item.qty)}
+                  </span>
                 </div>
-                <span className="font-mono tabular-nums text-[#111827] shrink-0">
-                  {formatRupiah(item.price * item.qty)}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <dl className="py-4 space-y-1.5 text-[13px]">
@@ -195,9 +215,18 @@ export function ReceiptModal({
             )}
           </dl>
 
-          <p className="pt-3 border-t border-dashed border-[#D0D5DD] text-center text-[12px] text-[#6B7280]">
-            {settings.receiptFooter}
-          </p>
+          {order.note?.trim() && (
+            <div className="py-3 border-t border-dashed border-[#D0D5DD] text-[12.5px]">
+              <p className="font-semibold text-[#374151]">Catatan Pesanan</p>
+              <p className="text-[#111827] mt-0.5 whitespace-pre-line">{order.note.trim()}</p>
+            </div>
+          )}
+
+          {settings.receiptFooter && (
+            <p className="pt-3 border-t border-dashed border-[#D0D5DD] text-center text-[12px] text-[#6B7280]">
+              {settings.receiptFooter}
+            </p>
+          )}
         </div>
 
         <div className="px-5 py-3.5 bg-[#F8F9FA] border-t border-[#E4E7EC] flex flex-wrap items-center justify-between gap-2.5">
@@ -216,7 +245,7 @@ export function ReceiptModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => openWhatsAppShare(order, settings)}
+              onClick={() => openWhatsAppShare(order, settings, packages)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[13px] font-medium text-[#15803D] transition-colors cursor-pointer"
             >
               <MessageCircle className="w-4 h-4 text-[#16A34A]" />

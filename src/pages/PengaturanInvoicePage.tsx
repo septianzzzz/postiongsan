@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { GlobalSettings } from '../types';
 import { formatRupiah, formatShortDate, getTodayIso } from '../utils/format';
+import { SYSTEM_CODE_PREFIXES } from '../utils/codeGenerator';
 
 interface PengaturanInvoicePageProps {
   settings: GlobalSettings;
@@ -27,12 +28,12 @@ export function PengaturanInvoicePage({
     e.preventDefault();
     onSaveSettings({
       ...draft,
-      invoicePrefix: draft.invoicePrefix.trim().toUpperCase() || 'INV',
+      invoicePrefix: SYSTEM_CODE_PREFIXES.invoice,
     });
   };
 
   const today = getTodayIso();
-  const sampleInvoiceNo = `${(draft.invoicePrefix || 'INV').trim().toUpperCase()}-0001`;
+  const sampleInvoiceNo = `${SYSTEM_CODE_PREFIXES.invoice}-0001`;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -51,17 +52,20 @@ export function PengaturanInvoicePage({
 
           <div className="max-w-xs">
             <label htmlFor="inv-prefix" className="block text-[13px] font-medium text-[#374151] mb-1.5">
-              Awalan Nomor Invoice
+              Awalan Nomor Invoice <span className="text-[11px] font-normal text-[#6B7280]">(Otomatis)</span>
             </label>
             <input
               id="inv-prefix"
               type="text"
-              maxLength={6}
-              value={draft.invoicePrefix}
-              onChange={(e) => update('invoicePrefix', e.target.value.toUpperCase())}
-              placeholder="INV"
-              className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] font-mono text-[14px] focus:border-[#0F5132] focus:outline-none"
+              value={SYSTEM_CODE_PREFIXES.invoice}
+              readOnly
+              aria-readonly="true"
+              title="Kode dibuat otomatis oleh sistem dan tidak dapat diubah"
+              className="w-full h-10 px-3 rounded-lg border border-[#E4E7EC] bg-[#F8F9FA] text-[#6B7280] font-mono text-[14px] cursor-not-allowed focus:outline-none"
             />
+            <p className="text-[11.5px] text-[#6B7280] mt-1">
+              Dikelola otomatis oleh sistem untuk mencegah kesamaan kode.
+            </p>
           </div>
         </section>
 

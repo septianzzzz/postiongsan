@@ -56,6 +56,25 @@
         "storageMaxFileSizeMb": { "type": "number" },
         "storageAllowedFormats": { "type": "array" },
         "storageAutoCompress": { "type": "boolean" },
+        "ingredientCategories": { "type": "array" },
+        "ingredientUnits": { "type": "array" },
+        "defaultIngredientCategory": { "type": "string", "maxLength": 80 },
+        "defaultIngredientUnit": { "type": "string", "maxLength": 30 },
+        "defaultIngredientMinStock": { "type": "number" },
+        "ingredientStockStep": { "type": "number" },
+        "showIngredientLowStockAlert": { "type": "boolean" },
+        "equipmentCategories": { "type": "array" },
+        "equipmentUnits": { "type": "array" },
+        "defaultEquipmentCategory": { "type": "string", "maxLength": 80 },
+        "defaultEquipmentUnit": { "type": "string", "maxLength": 30 },
+        "defaultEquipmentPriority": { "type": "string", "enum": ["Rendah", "Sedang", "Tinggi"] },
+        "defaultEquipmentStatus": { "type": "string", "enum": ["Perlu Dibeli", "Dipesan", "Tersedia"] },
+        "hideCompletedEquipmentByDefault": { "type": "boolean" },
+        "requireEquipmentEstimatedPrice": { "type": "boolean" },
+        "tableAreas": { "type": "array" },
+        "lastOrderSeq": { "type": "number" },
+        "lastMenuSeq": { "type": "number" },
+        "lastPackageSeq": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -104,6 +123,7 @@
         "price": { "type": "number" },
         "description": { "type": "string", "maxLength": 500 },
         "imageUrl": { "type": "string", "maxLength": 450000 },
+        "compositions": { "type": "array" },
         "available": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -198,6 +218,7 @@
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "inputDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "time": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
         "orderType": { "type": "string", "enum": ["dine_in", "take_away", "antar"] },
@@ -216,6 +237,9 @@
         "paymentMethod": { "type": "string", "enum": ["Tunai", "QRIS", "Transfer Bank", "Kartu Debit"] },
         "paymentType": { "type": "string", "enum": ["lunas", "sebagian"] },
         "partialPaymentAmount": { "type": "number" },
+        "settlementAmount": { "type": "number" },
+        "settlementNote": { "type": "string", "maxLength": 500 },
+        "settlementDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "amountPaid": { "type": "number" },
         "change": { "type": "number" },
         "status": { "type": "string", "enum": ["Menunggu", "Diproses", "Selesai", "Dibatalkan"] },
@@ -312,6 +336,69 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "createdAt"]
+    },
+    "Ingredient": {
+      "title": "Ingredient",
+      "description": "Data bahan baku dan stok dapur.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 60 },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "unitPrice": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 400 },
+        "updatedDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "name", "category", "stock", "minStock", "unit", "createdAt", "updatedAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Catatan jadwal operasional dan agenda pada modul Kalender.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "time": { "type": "string", "maxLength": 5 },
+        "category": { "type": "string", "enum": ["Jadwal", "Belanja", "Persiapan", "Libur", "Lainnya"] },
+        "note": { "type": "string", "maxLength": 400 },
+        "done": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "title", "date", "category", "done", "createdAt", "updatedAt"]
+    },
+    "EquipmentNeed": {
+      "title": "EquipmentNeed",
+      "description": "Daftar kebutuhan perlengkapan usaha dan status pengadaannya.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 60 },
+        "qty": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "estimatedPrice": { "type": "number" },
+        "priority": { "type": "string", "enum": ["Rendah", "Sedang", "Tinggi"] },
+        "status": { "type": "string", "enum": ["Perlu Dibeli", "Dipesan", "Tersedia"] },
+        "neededDate": { "type": "string", "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "workspaceId", "name", "category", "qty", "unit", "priority", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -362,6 +449,18 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/Admin" },
       "description": "Koleksi administrator sistem."
+    },
+    "/ingredients/{ingredientId}": {
+      "schema": { "$ref": "#/entities/Ingredient" },
+      "description": "Koleksi data bahan baku dan stok dapur."
+    },
+    "/calendarEvents/{calendarEventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Koleksi jadwal dan catatan pada modul Kalender."
+    },
+    "/equipmentNeeds/{equipmentId}": {
+      "schema": { "$ref": "#/entities/EquipmentNeed" },
+      "description": "Koleksi daftar kebutuhan perlengkapan usaha."
     }
   }
 }

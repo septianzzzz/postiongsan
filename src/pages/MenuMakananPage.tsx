@@ -1,14 +1,32 @@
 import { useMemo, useRef, useState } from 'react';
 import { FolderOpen, Plus, Search, Settings2, Trash2, Upload, X } from 'lucide-react';
-import type { Category, GlobalSettings, MenuItem, RouteKey } from '../types';
+import type {
+  Category,
+  GlobalSettings,
+  IngredientRecord,
+  MenuCompositionItem,
+  MenuItem,
+  RouteKey,
+} from '../types';
 import { formatRupiah } from '../utils/format';
+import { generateUniqueMenuCode } from '../utils/codeGenerator';
 import { MenuImage } from '../components/MenuImage';
 import { FileBrowserPickerModal } from '../components/FileBrowserPickerModal';
 import { uploadImageToFileBrowser } from '../utils/filebrowserStorage';
 
+interface CompositionDraft {
+  key: string;
+  ingredientId?: string;
+  name: string;
+  qty: string;
+  unit: string;
+}
+
 interface MenuMakananPageProps {
   categories: Category[];
   menuItems: MenuItem[];
+  ingredients: IngredientRecord[];
+  lastMenuSeq?: number;
   settings: GlobalSettings;
   onSaveItem: (item: MenuItem, isNew: boolean) => void;
   onToggleAvailability: (itemId: string) => void;
@@ -19,6 +37,8 @@ interface MenuMakananPageProps {
 export function MenuMakananPage({
   categories,
   menuItems,
+  ingredients,
+  lastMenuSeq = 0,
   settings,
   onSaveItem,
   onToggleAvailability,
@@ -33,6 +53,14 @@ export function MenuMakananPage({
     () => Object.fromEntries(categories.map((c) => [c.id, c.name])),
     [categories],
   );
+  const sortedIngredients = useMemo(
+    () => [...ingredients].sort((a, b) => a.name.localeCompare(b.name, 'id')),
+    [ingredients],
+  );
+  const availableUnits = useMemo(() => {
+    const raw = Array.isArray(settings.ingredientUnits) ? settings.ingredientUnits : [];
+    return Array.from(new Set(raw.map((u) => u.trim()).filter(Boolean)));
+  }, [settings.ingredientUnits]);
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'available' | 'soldout'>('all');
@@ -50,11 +78,77 @@ export function MenuMakananPage({
   const [price, setPrice] = useState('');
   const [description, setDescription] = useState('');
   const [imageUrl, setImageUrl] = useState('');
+  const [compositions, setCompositions] = useState<CompositionDraft[]>([]);
+  const [activeCompKey, setActiveCompKey] = useState<string | null>(null);
   const [available, setAvailable] = useState(true);
   const [formError, setFormError] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
   const [fbPickerOpen, setFbPickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const compKeyCounterRef = useRef(0);
+
+  const createEmptyCompositionRow = (): CompositionDraft => {
+    compKeyCounterRef.current += 1;
+    return {
+      key: `comp-${compKeyCounterRef.current}`,
+      name: '',
+      qty: '',
+      unit: '',
+    };
+  };
+
+  const handleAddCompositionRow = () => {
+    const nextRow = createEmptyCompositionRow();
+    setCompositions((prev) => [...prev, nextRow]);
+    setActiveCompKey(nextRow.key);
+  };
+
+  const handleRemoveCompositionRow = (key: string) => {
+    setCompositions((prev) => prev.filter((row) => row.key !== key));
+    setActiveCompKey((prev) => (prev === key ? null : prev));
+  };
+
+  const handleUpdateCompositionField = (
+    key: string,
+    field: 'name' | 'qty' | 'unit',
+    value: string,
+  ) => {
+    setCompositions((prev) =>
+      prev.map((row) => {
+        if (row.key !== key) return row;
+        if (field === 'name') {
+          const exactMatch = sortedIngredients.find(
+            (ing) => ing.name.trim().toLowerCase() === value.trim().toLowerCase(),
+          );
+          return {
+            ...row,
+            name: value,
+            ingredientId: exactMatch?.id,
+          };
+        }
+        return { ...row, [field]: value };
+      }),
+    );
+    if (field === 'name') {
+      setActiveCompKey(key);
+    }
+  };
+
+  const handleSelectIngredient = (key: string, ingredient: IngredientRecord) => {
+    setCompositions((prev) =>
+      prev.map((row) =>
+        row.key === key
+          ? {
+              ...row,
+              ingredientId: ingredient.id,
+              name: ingredient.name,
+              unit: ingredient.unit,
+            }
+          : row,
+      ),
+    );
+    setActiveCompKey(null);
+  };
 
   const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -91,11 +185,13 @@ export function MenuMakananPage({
   const openCreateModal = () => {
     setEditingItem(null);
     setName('');
-    setCode(`MN-${String(menuItems.length + 1).padStart(3, '0')}`);
+    setCode(generateUniqueMenuCode(menuItems, lastMenuSeq));
     setCategoryId(sortedCategories[0]?.id || '');
     setPrice('');
     setDescription('');
     setImageUrl('');
+    setCompositions([]);
+    setActiveCompKey(null);
     setAvailable(true);
     setFormError('');
     setModalOpen(true);
@@ -109,6 +205,21 @@ export function MenuMakananPage({
     setPrice(String(item.price));
     setDescription(item.description);
     setImageUrl(item.imageUrl || '');
+    setCompositions(
+      Array.isArray(item.compositions)
+        ? item.compositions.map((c) => {
+            compKeyCounterRef.current += 1;
+            return {
+              key: `comp-${compKeyCounterRef.current}`,
+              ingredientId: c.ingredientId,
+              name: c.name,
+              qty: String(c.qty),
+              unit: c.unit,
+            };
+          })
+        : [],
+    );
+    setActiveCompKey(null);
     setAvailable(item.available);
     setFormError('');
     setModalOpen(true);
@@ -138,15 +249,44 @@ export function MenuMakananPage({
       setFormError('URL foto menu harus diawali http://, https://, atau hasil unggahan FileBrowser.');
       return;
     }
+
+    const parsedCompositions: MenuCompositionItem[] = [];
+    for (const row of compositions) {
+      const rowName = row.name.trim();
+      const rowQty = row.qty.trim();
+      const rowUnit = row.unit.trim();
+      if (!rowName && !rowQty && !rowUnit) continue;
+      if (!rowName) {
+        setFormError('Lengkapi nama bahan pada baris komposisi.');
+        return;
+      }
+      const numericQty = Number(rowQty);
+      if (!rowQty || Number.isNaN(numericQty) || numericQty <= 0) {
+        setFormError(`Jumlah bahan "${rowName}" harus berupa angka lebih dari 0.`);
+        return;
+      }
+      if (!rowUnit) {
+        setFormError(`Satuan bahan "${rowName}" wajib diisi.`);
+        return;
+      }
+      parsedCompositions.push({
+        ingredientId: row.ingredientId,
+        name: rowName.slice(0, 120),
+        qty: numericQty,
+        unit: rowUnit.slice(0, 30),
+      });
+    }
+
     setFormError('');
     const saved: MenuItem = {
       id: editingItem ? editingItem.id : `menu-${Date.now()}`,
-      code: code.trim() || `MN-${String(menuItems.length + 1).padStart(3, '0')}`,
+      code: editingItem ? editingItem.code : generateUniqueMenuCode(menuItems, lastMenuSeq),
       name: name.trim(),
       categoryId,
       price: Math.max(0, numericPrice),
       description: description.trim(),
       imageUrl: trimmedUrl || undefined,
+      compositions: parsedCompositions.slice(0, 50),
       available,
     };
     onSaveItem(saved, !editingItem);
@@ -274,6 +414,11 @@ export function MenuMakananPage({
                           {item.description}
                         </p>
                       )}
+                      {item.compositions && item.compositions.length > 0 && (
+                        <p className="text-[12px] text-[#6B7280] mt-0.5">
+                          Komposisi: {item.compositions.length} bahan
+                        </p>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-[#4B5563]">
                       {categoryMap[item.categoryId] || 'Tanpa Kategori'}
@@ -339,9 +484,9 @@ export function MenuMakananPage({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white border border-[#E4E7EC] rounded-xl shadow-lg overflow-hidden"
+            className="w-full max-w-md max-h-[90vh] flex flex-col bg-white border border-[#E4E7EC] rounded-xl shadow-lg overflow-hidden"
           >
-            <div className="px-5 py-3.5 border-b border-[#E4E7EC] flex items-center justify-between gap-3 bg-[#F8F9FA]">
+            <div className="px-5 py-3.5 border-b border-[#E4E7EC] flex items-center justify-between gap-3 bg-[#F8F9FA] shrink-0">
               <h2 className="font-display text-[15.5px] font-semibold text-[#111827]">
                 Detail Menu Makanan
               </h2>
@@ -355,50 +500,73 @@ export function MenuMakananPage({
               </button>
             </div>
 
-            <div className="aspect-[16/10] w-full bg-[#F2F4F7] border-b border-[#E4E7EC]">
-              <MenuImage
-                src={detailItem.imageUrl}
-                alt={detailItem.name}
-                categoryLabel={categoryMap[detailItem.categoryId] || 'Tanpa Kategori'}
-                className="w-full h-full"
-              />
-            </div>
-
-            <div className="p-5 space-y-4">
-              <div>
-                <p className="text-[12px] text-[#6B7280]">
-                  {categoryMap[detailItem.categoryId] || 'Tanpa Kategori'} ·{' '}
-                  <span className="font-mono tabular-nums">{detailItem.code}</span>
-                </p>
-                <h3 className="font-display text-[18px] font-semibold text-[#111827] mt-1 leading-snug">
-                  {detailItem.name}
-                </h3>
+            <div className="overflow-y-auto flex-1">
+              <div className="aspect-[16/10] w-full bg-[#F2F4F7] border-b border-[#E4E7EC]">
+                <MenuImage
+                  src={detailItem.imageUrl}
+                  alt={detailItem.name}
+                  categoryLabel={categoryMap[detailItem.categoryId] || 'Tanpa Kategori'}
+                  className="w-full h-full"
+                />
               </div>
 
-              <dl className="grid grid-cols-2 gap-3 pt-3 border-t border-[#F2F4F7] text-[13.5px]">
+              <div className="p-5 space-y-4">
                 <div>
-                  <dt className="text-[12px] text-[#6B7280]">Harga</dt>
-                  <dd className="font-mono text-[15px] font-semibold tabular-nums text-[#0F5132] mt-0.5">
-                    {formatRupiah(detailItem.price)}
-                  </dd>
+                  <p className="text-[12px] text-[#6B7280]">
+                    {categoryMap[detailItem.categoryId] || 'Tanpa Kategori'} ·{' '}
+                    <span className="font-mono tabular-nums">{detailItem.code}</span>
+                  </p>
+                  <h3 className="font-display text-[18px] font-semibold text-[#111827] mt-1 leading-snug">
+                    {detailItem.name}
+                  </h3>
                 </div>
-                <div>
-                  <dt className="text-[12px] text-[#6B7280]">Ketersediaan</dt>
-                  <dd
-                    className={`font-medium mt-0.5 ${
-                      detailItem.available ? 'text-[#15803D]' : 'text-[#BE123C]'
-                    }`}
-                  >
-                    {detailItem.available ? 'Tersedia' : 'Habis'}
-                  </dd>
-                </div>
-              </dl>
 
-              <div className="pt-3 border-t border-[#F2F4F7]">
-                <p className="text-[12px] text-[#6B7280] mb-1">Deskripsi</p>
-                <p className="text-[13.5px] text-[#374151] leading-relaxed">
-                  {detailItem.description || 'Belum ada deskripsi untuk menu ini.'}
-                </p>
+                <dl className="grid grid-cols-2 gap-3 pt-3 border-t border-[#F2F4F7] text-[13.5px]">
+                  <div>
+                    <dt className="text-[12px] text-[#6B7280]">Harga</dt>
+                    <dd className="font-mono text-[15px] font-semibold tabular-nums text-[#0F5132] mt-0.5">
+                      {formatRupiah(detailItem.price)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[12px] text-[#6B7280]">Ketersediaan</dt>
+                    <dd
+                      className={`font-medium mt-0.5 ${
+                        detailItem.available ? 'text-[#15803D]' : 'text-[#BE123C]'
+                      }`}
+                    >
+                      {detailItem.available ? 'Tersedia' : 'Habis'}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="pt-3 border-t border-[#F2F4F7]">
+                  <p className="text-[12px] text-[#6B7280] mb-1">Deskripsi</p>
+                  <p className="text-[13.5px] text-[#374151] leading-relaxed">
+                    {detailItem.description || 'Belum ada deskripsi untuk menu ini.'}
+                  </p>
+                </div>
+
+                {detailItem.compositions && detailItem.compositions.length > 0 && (
+                  <div className="pt-3 border-t border-[#F2F4F7]">
+                    <p className="text-[12px] text-[#6B7280] mb-2">Komposisi Bahan</p>
+                    <ul className="divide-y divide-[#F2F4F7] border border-[#E4E7EC] rounded-lg px-3">
+                      {detailItem.compositions.map((comp, idx) => (
+                        <li
+                          key={`${comp.ingredientId || comp.name}-${idx}`}
+                          className="py-2 flex items-center justify-between gap-3 text-[13px]"
+                        >
+                          <span className="text-[#111827] font-medium min-w-0 truncate">
+                            {comp.name}
+                          </span>
+                          <span className="font-mono tabular-nums text-[#374151] shrink-0">
+                            {comp.qty} {comp.unit}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -439,7 +607,7 @@ export function MenuMakananPage({
             onSubmit={handleSubmit}
             noValidate
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white border border-[#E4E7EC] rounded-xl shadow-lg overflow-hidden"
+            className="w-full max-w-2xl bg-white border border-[#E4E7EC] rounded-xl shadow-lg overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-[#E4E7EC] flex items-center justify-between">
               <h2 className="font-display text-[16px] font-semibold text-[#111827]">
@@ -480,14 +648,16 @@ export function MenuMakananPage({
                 </div>
                 <div>
                   <label htmlFor="mm-code" className="block text-[13px] font-medium text-[#374151] mb-1">
-                    Kode
+                    Kode Menu <span className="text-[11px] font-normal text-[#6B7280]">(Otomatis)</span>
                   </label>
                   <input
                     id="mm-code"
                     type="text"
                     value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] font-mono text-[13.5px] focus:border-[#0F5132] focus:outline-none"
+                    readOnly
+                    aria-readonly="true"
+                    title="Kode dibuat otomatis oleh sistem dan tidak dapat diubah"
+                    className="w-full h-10 px-3 rounded-lg border border-[#E4E7EC] bg-[#F8F9FA] text-[#6B7280] font-mono text-[13.5px] cursor-not-allowed select-all focus:outline-none"
                   />
                 </div>
               </div>
@@ -537,9 +707,174 @@ export function MenuMakananPage({
                   rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Komposisi atau penjelasan singkat hidangan..."
+                  placeholder="Penjelasan singkat hidangan..."
                   className="w-full p-3 rounded-lg border border-[#D0D5DD] text-[14px] focus:border-[#0F5132] focus:outline-none"
                 />
+              </div>
+
+              {/* Komposisi Bahan */}
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[13px] font-medium text-[#374151]">Komposisi</p>
+                    <p className="text-[12px] text-[#6B7280]">
+                      Ketik nama bahan lalu pilih dari daftar bahan yang muncul di bawah kolom.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddCompositionRow}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[12.5px] font-medium text-[#0F5132] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tambah Bahan</span>
+                  </button>
+                </div>
+
+                <datalist id="mm-ingredient-units">
+                  {availableUnits.map((u) => (
+                    <option key={u} value={u} />
+                  ))}
+                </datalist>
+
+                {compositions.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-[#D0D5DD] bg-[#F8F9FA] px-4 py-3 text-[12.5px] text-[#6B7280]">
+                    Belum ada komposisi bahan untuk menu ini.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {compositions.map((row) => {
+                      const queryText = row.name.trim().toLowerCase();
+                      const isListOpen = activeCompKey === row.key && queryText.length > 0;
+                      const matches = isListOpen
+                        ? sortedIngredients
+                            .filter((ing) => ing.name.toLowerCase().includes(queryText))
+                            .slice(0, 50)
+                        : [];
+
+                      return (
+                        <div
+                          key={row.key}
+                          className="rounded-lg border border-[#E4E7EC] bg-[#F8F9FA]/70 p-3 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_104px_112px_auto] gap-2.5 items-start"
+                        >
+                          <div className="min-w-0">
+                            <label
+                              htmlFor={`${row.key}-name`}
+                              className="block text-[12px] font-medium text-[#4B5563] mb-1"
+                            >
+                              Nama Bahan
+                            </label>
+                            <input
+                              id={`${row.key}-name`}
+                              type="text"
+                              autoComplete="off"
+                              value={row.name}
+                              onFocus={() => setActiveCompKey(row.key)}
+                              onBlur={() => {
+                                setActiveCompKey((prev) => (prev === row.key ? null : prev));
+                              }}
+                              onChange={(e) =>
+                                handleUpdateCompositionField(row.key, 'name', e.target.value)
+                              }
+                              placeholder="Ketik nama bahan..."
+                              aria-autocomplete="list"
+                              aria-expanded={isListOpen}
+                              className="w-full h-9 px-3 rounded-lg border border-[#D0D5DD] bg-white text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                            />
+                            {isListOpen && (
+                              <div
+                                role="listbox"
+                                aria-label="Daftar bahan"
+                                className="mt-1 max-h-44 overflow-y-auto bg-white border border-[#D0D5DD] rounded-lg divide-y divide-[#F2F4F7]"
+                              >
+                                {sortedIngredients.length === 0 ? (
+                                  <p className="px-3 py-2 text-[12.5px] text-[#6B7280]">
+                                    Belum ada data bahan. Tambahkan di menu Lain-lain &gt; Bahan.
+                                  </p>
+                                ) : matches.length === 0 ? (
+                                  <p className="px-3 py-2 text-[12.5px] text-[#6B7280]">
+                                    Bahan tidak ditemukan di data bahan.
+                                  </p>
+                                ) : (
+                                  matches.map((ing) => (
+                                    <button
+                                      key={ing.id}
+                                      type="button"
+                                      role="option"
+                                      aria-selected={row.ingredientId === ing.id}
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        handleSelectIngredient(row.key, ing);
+                                      }}
+                                      className="w-full text-left px-3 py-2 hover:bg-[#F2F4F7] transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                                    >
+                                      <span className="text-[13px] font-medium text-[#111827] truncate">
+                                        {ing.name}
+                                      </span>
+                                      <span className="text-[11.5px] text-[#6B7280] font-mono tabular-nums shrink-0">
+                                        {ing.category} · {ing.stock} {ing.unit}
+                                      </span>
+                                    </button>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor={`${row.key}-qty`}
+                              className="block text-[12px] font-medium text-[#4B5563] mb-1"
+                            >
+                              Jumlah
+                            </label>
+                            <input
+                              id={`${row.key}-qty`}
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={row.qty}
+                              onChange={(e) =>
+                                handleUpdateCompositionField(row.key, 'qty', e.target.value)
+                              }
+                              placeholder="0"
+                              className="w-full h-9 px-3 rounded-lg border border-[#D0D5DD] bg-white font-mono tabular-nums text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor={`${row.key}-unit`}
+                              className="block text-[12px] font-medium text-[#4B5563] mb-1"
+                            >
+                              Satuan
+                            </label>
+                            <input
+                              id={`${row.key}-unit`}
+                              type="text"
+                              list="mm-ingredient-units"
+                              value={row.unit}
+                              onChange={(e) =>
+                                handleUpdateCompositionField(row.key, 'unit', e.target.value)
+                              }
+                              placeholder="gram"
+                              className="w-full h-9 px-3 rounded-lg border border-[#D0D5DD] bg-white text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCompositionRow(row.key)}
+                            aria-label="Hapus baris bahan"
+                            className="sm:mt-[22px] h-9 w-9 inline-flex items-center justify-center rounded-lg border border-[#E4E7EC] bg-white text-[#BE123C] hover:bg-[#FFF1F2] shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">

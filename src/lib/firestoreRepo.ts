@@ -8,6 +8,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -23,16 +24,24 @@ import {
   handleFirestoreError,
 } from '../firebase';
 import type {
+  CalendarEventCategory,
+  CalendarEventRecord,
   Category,
   Customer,
+  EquipmentNeed,
+  EquipmentPriority,
+  EquipmentStatus,
   EventRecord,
   EventStatus,
   GlobalSettings,
+  IngredientRecord,
+  MenuCompositionItem,
   MenuItem,
   Order,
   OrderStatus,
   PackageItem,
   PackageRecord,
+  PaymentType,
   PermissionAction,
   RoleDefinition,
   RouteKey,
@@ -41,7 +50,16 @@ import type {
   UserAccount,
 } from '../types';
 import { getTodayIso } from '../utils/format';
-import { doesOrderMatchSlug, slugify } from '../utils/invoiceSlug';
+import { buildOrderSlug, doesOrderMatchSlug, slugify } from '../utils/invoiceSlug';
+import {
+  INITIAL_CODE_COUNTERS,
+  SYSTEM_CODE_PREFIXES,
+  extractNumericSuffix,
+  extractOrderPrefix,
+  formatSequenceCode,
+  getMaxSequenceFromCodes,
+  type CodeCounters,
+} from '../utils/codeGenerator';
 
 export interface WorkspaceSnapshotData {
   settings: GlobalSettings;
@@ -54,6 +72,9 @@ export interface WorkspaceSnapshotData {
   customers: Customer[];
   roles: RoleDefinition[];
   users: UserAccount[];
+  ingredients?: IngredientRecord[];
+  calendarEvents?: CalendarEventRecord[];
+  equipmentNeeds?: EquipmentNeed[];
 }
 
 function clampText(value: string | undefined, maxLen: number): string {
@@ -65,9 +86,15 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
 }
 
 function sanitizeSettingsPayload(next: GlobalSettings): GlobalSettings {
+  const {
+    lastOrderSeq: _ignoredOrderSeq,
+    lastMenuSeq: _ignoredMenuSeq,
+    lastPackageSeq: _ignoredPkgSeq,
+    ...rest
+  } = next as GlobalSettings & Partial<CodeCounters>;
   return {
     ...INITIAL_SETTINGS,
-    ...next,
+    ...rest,
     businessName: clampText(next.businessName.trim() || 'SajiPOS', 100),
     logoUrl: next.logoUrl ? clampText(next.logoUrl, 450000) : undefined,
     tagline: clampText(next.tagline, 200),
@@ -84,7 +111,7 @@ function sanitizeSettingsPayload(next: GlobalSettings): GlobalSettings {
     currency: 'IDR',
     taxPercent: Math.max(0, Math.min(100, Number(next.taxPercent) || 0)),
     serviceChargePercent: Math.max(0, Math.min(100, Number(next.serviceChargePercent) || 0)),
-    orderCodePrefix: clampText(next.orderCodePrefix.trim() || 'ORD', 10),
+    orderCodePrefix: SYSTEM_CODE_PREFIXES.posOrder,
     enabledPaymentMethods:
       next.enabledPaymentMethods?.length > 0
         ? next.enabledPaymentMethods.slice(0, 4)
@@ -93,9 +120,9 @@ function sanitizeSettingsPayload(next: GlobalSettings): GlobalSettings {
       0,
       Math.min(100000, Number(next.defaultEventTargetOrders) || 0),
     ),
-    orderInputCodePrefix: clampText(next.orderInputCodePrefix.trim() || 'PSN', 10),
-    eventOrderCodePrefix: clampText(next.eventOrderCodePrefix.trim() || 'EVT', 10),
-    invoicePrefix: clampText(next.invoicePrefix.trim() || 'INV', 10),
+    orderInputCodePrefix: SYSTEM_CODE_PREFIXES.inputOrder,
+    eventOrderCodePrefix: SYSTEM_CODE_PREFIXES.eventOrder,
+    invoicePrefix: SYSTEM_CODE_PREFIXES.invoice,
     invoiceBankName: clampText(next.invoiceBankName, 80),
     invoiceBankAccount: clampText(next.invoiceBankAccount, 60),
     invoiceBankHolder: clampText(next.invoiceBankHolder, 100),
@@ -116,6 +143,103 @@ function sanitizeSettingsPayload(next: GlobalSettings): GlobalSettings {
       next.storageAllowedFormats?.length > 0
         ? next.storageAllowedFormats.slice(0, 4)
         : INITIAL_SETTINGS.storageAllowedFormats,
+    ingredientCategories:
+      Array.isArray(next.ingredientCategories) && next.ingredientCategories.length > 0
+        ? Array.from(
+            new Set(
+              next.ingredientCategories
+                .map((c) => clampText(String(c || '').trim(), 80))
+                .filter(Boolean),
+            ),
+          ).slice(0, 30)
+        : INITIAL_SETTINGS.ingredientCategories,
+    ingredientUnits:
+      Array.isArray(next.ingredientUnits) && next.ingredientUnits.length > 0
+        ? Array.from(
+            new Set(
+              next.ingredientUnits
+                .map((u) => clampText(String(u || '').trim(), 30))
+                .filter(Boolean),
+            ),
+          ).slice(0, 30)
+        : INITIAL_SETTINGS.ingredientUnits,
+    defaultIngredientCategory: clampText(
+      (next.defaultIngredientCategory || '').trim() || INITIAL_SETTINGS.defaultIngredientCategory,
+      80,
+    ),
+    defaultIngredientUnit: clampText(
+      (next.defaultIngredientUnit || '').trim() || INITIAL_SETTINGS.defaultIngredientUnit,
+      30,
+    ),
+    defaultIngredientMinStock: Math.max(
+      0,
+      Math.min(100000, Number(next.defaultIngredientMinStock ?? INITIAL_SETTINGS.defaultIngredientMinStock) || 0),
+    ),
+    ingredientStockStep: Math.max(
+      0.1,
+      Math.min(1000, Number(next.ingredientStockStep ?? INITIAL_SETTINGS.ingredientStockStep) || 1),
+    ),
+    showIngredientLowStockAlert:
+      typeof next.showIngredientLowStockAlert === 'boolean'
+        ? next.showIngredientLowStockAlert
+        : INITIAL_SETTINGS.showIngredientLowStockAlert,
+    equipmentCategories:
+      Array.isArray(next.equipmentCategories) && next.equipmentCategories.length > 0
+        ? Array.from(
+            new Set(
+              next.equipmentCategories
+                .map((c) => clampText(String(c || '').trim(), 80))
+                .filter(Boolean),
+            ),
+          ).slice(0, 30)
+        : INITIAL_SETTINGS.equipmentCategories,
+    equipmentUnits:
+      Array.isArray(next.equipmentUnits) && next.equipmentUnits.length > 0
+        ? Array.from(
+            new Set(
+              next.equipmentUnits
+                .map((u) => clampText(String(u || '').trim(), 30))
+                .filter(Boolean),
+            ),
+          ).slice(0, 30)
+        : INITIAL_SETTINGS.equipmentUnits,
+    defaultEquipmentCategory: clampText(
+      (next.defaultEquipmentCategory || '').trim() || INITIAL_SETTINGS.defaultEquipmentCategory,
+      80,
+    ),
+    defaultEquipmentUnit: clampText(
+      (next.defaultEquipmentUnit || '').trim() || INITIAL_SETTINGS.defaultEquipmentUnit,
+      30,
+    ),
+    defaultEquipmentPriority:
+      next.defaultEquipmentPriority === 'Tinggi' ||
+      next.defaultEquipmentPriority === 'Sedang' ||
+      next.defaultEquipmentPriority === 'Rendah'
+        ? next.defaultEquipmentPriority
+        : INITIAL_SETTINGS.defaultEquipmentPriority,
+    defaultEquipmentStatus:
+      next.defaultEquipmentStatus === 'Perlu Dibeli' ||
+      next.defaultEquipmentStatus === 'Dipesan' ||
+      next.defaultEquipmentStatus === 'Tersedia'
+        ? next.defaultEquipmentStatus
+        : INITIAL_SETTINGS.defaultEquipmentStatus,
+    hideCompletedEquipmentByDefault:
+      typeof next.hideCompletedEquipmentByDefault === 'boolean'
+        ? next.hideCompletedEquipmentByDefault
+        : INITIAL_SETTINGS.hideCompletedEquipmentByDefault,
+    requireEquipmentEstimatedPrice:
+      typeof next.requireEquipmentEstimatedPrice === 'boolean'
+        ? next.requireEquipmentEstimatedPrice
+        : INITIAL_SETTINGS.requireEquipmentEstimatedPrice,
+    tableAreas: Array.isArray(next.tableAreas)
+      ? Array.from(
+          new Set(
+            next.tableAreas
+              .map((a) => clampText(String(a || '').trim(), 80))
+              .filter(Boolean),
+          ),
+        ).slice(0, 50)
+      : INITIAL_SETTINGS.tableAreas,
   };
 }
 
@@ -135,6 +259,15 @@ function extractSettingsFromDoc(data: DocumentData | undefined): GlobalSettings 
     ...buildDefaultWorkspaceSettings(),
     ...data,
   } as GlobalSettings);
+}
+
+function extractCountersFromDoc(data: DocumentData | undefined): CodeCounters {
+  if (!data) return { ...INITIAL_CODE_COUNTERS };
+  return {
+    lastOrderSeq: Math.max(0, Math.floor(Number(data.lastOrderSeq) || 0)),
+    lastMenuSeq: Math.max(0, Math.floor(Number(data.lastMenuSeq) || 0)),
+    lastPackageSeq: Math.max(0, Math.floor(Number(data.lastPackageSeq) || 0)),
+  };
 }
 
 export const STORE_WORKSPACE_ID = 'sajipos-main';
@@ -239,6 +372,7 @@ export async function ensureAdminAndWorkspace(
 export function subscribeWorkspaceData(
   callbacks: {
     onSettings: (settings: GlobalSettings) => void;
+    onCodeCounters?: (counters: CodeCounters) => void;
     onCategories: (items: Category[]) => void;
     onMenuItems: (items: MenuItem[]) => void;
     onPackages: (items: PackageRecord[]) => void;
@@ -248,6 +382,9 @@ export function subscribeWorkspaceData(
     onOrders: (items: Order[]) => void;
     onRoles: (items: RoleDefinition[]) => void;
     onUsers: (items: UserAccount[]) => void;
+    onIngredients?: (items: IngredientRecord[]) => void;
+    onCalendarEvents?: (items: CalendarEventRecord[]) => void;
+    onEquipmentNeeds?: (items: EquipmentNeed[]) => void;
   },
 ): () => void {
   const unsubscribers: Array<() => void> = [];
@@ -256,7 +393,9 @@ export function subscribeWorkspaceData(
     onSnapshot(
       doc(db, 'workspaces', STORE_WORKSPACE_ID),
       (snap) => {
-        callbacks.onSettings(extractSettingsFromDoc(snap.data()));
+        const docData = snap.data();
+        callbacks.onSettings(extractSettingsFromDoc(docData));
+        callbacks.onCodeCounters?.(extractCountersFromDoc(docData));
       },
       (err) => handleFirestoreError(err, OperationType.GET, `workspaces/${STORE_WORKSPACE_ID}`),
     ),
@@ -308,6 +447,22 @@ export function subscribeWorkspaceData(
       price: Number(d.price || 0),
       description: String(d.description || ''),
       imageUrl: typeof d.imageUrl === 'string' && d.imageUrl ? d.imageUrl : undefined,
+      compositions: Array.isArray(d.compositions)
+        ? d.compositions
+            .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+            .map(
+              (it): MenuCompositionItem => ({
+                ingredientId:
+                  typeof it.ingredientId === 'string' && it.ingredientId
+                    ? it.ingredientId
+                    : undefined,
+                name: String(it.name || ''),
+                qty: Math.max(0, Number(it.qty) || 0),
+                unit: String(it.unit || ''),
+              }),
+            )
+            .filter((it) => it.name.trim().length > 0)
+        : [],
       available: Boolean(d.available),
     }),
     callbacks.onMenuItems,
@@ -424,6 +579,70 @@ export function subscribeWorkspaceData(
     callbacks.onUsers,
   );
 
+  if (callbacks.onIngredients) {
+    watchCollection<IngredientRecord>(
+      'ingredients',
+      500,
+      (d) => ({
+        id: String(d.id),
+        name: String(d.name || ''),
+        category: String(d.category || 'Lainnya'),
+        stock: Math.max(0, Number(d.stock) || 0),
+        minStock: Math.max(0, Number(d.minStock) || 0),
+        unit: String(d.unit || 'pcs'),
+        unitPrice: typeof d.unitPrice === 'number' ? Math.max(0, d.unitPrice) : undefined,
+        supplier: typeof d.supplier === 'string' && d.supplier ? d.supplier : undefined,
+        note: typeof d.note === 'string' && d.note ? d.note : undefined,
+        updatedDate: typeof d.updatedDate === 'string' && d.updatedDate ? d.updatedDate : undefined,
+      }),
+      callbacks.onIngredients,
+    );
+  }
+
+  if (callbacks.onCalendarEvents) {
+    watchCollection<CalendarEventRecord>(
+      'calendarEvents',
+      500,
+      (d) => ({
+        id: String(d.id),
+        title: String(d.title || ''),
+        date: String(d.date || getTodayIso()),
+        time: typeof d.time === 'string' && d.time ? d.time : undefined,
+        category: (['Jadwal', 'Belanja', 'Persiapan', 'Libur', 'Lainnya'].includes(String(d.category))
+          ? d.category
+          : 'Jadwal') as CalendarEventCategory,
+        note: typeof d.note === 'string' && d.note ? d.note : undefined,
+        done: Boolean(d.done),
+      }),
+      callbacks.onCalendarEvents,
+    );
+  }
+
+  if (callbacks.onEquipmentNeeds) {
+    watchCollection<EquipmentNeed>(
+      'equipmentNeeds',
+      500,
+      (d) => ({
+        id: String(d.id),
+        name: String(d.name || ''),
+        category: String(d.category || 'Lainnya'),
+        qty: Math.max(1, Number(d.qty) || 1),
+        unit: String(d.unit || 'unit'),
+        estimatedPrice:
+          typeof d.estimatedPrice === 'number' ? Math.max(0, d.estimatedPrice) : undefined,
+        priority: (['Rendah', 'Sedang', 'Tinggi'].includes(String(d.priority))
+          ? d.priority
+          : 'Sedang') as EquipmentPriority,
+        status: (['Perlu Dibeli', 'Dipesan', 'Tersedia'].includes(String(d.status))
+          ? d.status
+          : 'Perlu Dibeli') as EquipmentStatus,
+        neededDate: typeof d.neededDate === 'string' && d.neededDate ? d.neededDate : undefined,
+        note: typeof d.note === 'string' && d.note ? d.note : undefined,
+      }),
+      callbacks.onEquipmentNeeds,
+    );
+  }
+
   return () => {
     unsubscribers.forEach((unsub) => unsub());
   };
@@ -498,33 +717,93 @@ export async function deleteCategoryDoc(categoryId: string) {
   }
 }
 
-export async function saveMenuItemDoc(uid: string, item: MenuItem, isNew: boolean) {
+export async function saveMenuItemDoc(
+  uid: string,
+  item: MenuItem,
+  isNew: boolean,
+  existingItems: Array<{ code?: string }> = [],
+): Promise<string> {
   const path = `menuItems/${item.id}`;
-  const base = stripUndefined({
-    code: clampText(item.code, 40),
+  const sanitizedCompositions = Array.isArray(item.compositions)
+    ? item.compositions
+        .slice(0, 50)
+        .map((c) =>
+          stripUndefined({
+            ingredientId: c.ingredientId ? clampText(c.ingredientId.trim(), 128) : undefined,
+            name: clampText(String(c.name || '').trim(), 120),
+            qty: Math.max(0, Number(c.qty) || 0),
+            unit: clampText(String(c.unit || '').trim(), 30),
+          }),
+        )
+        .filter((c) => String(c.name || '').length > 0)
+    : [];
+  const mutableFields = stripUndefined({
     name: clampText(item.name, 120),
     categoryId: clampText(item.categoryId, 128),
     price: Math.max(0, Number(item.price) || 0),
     description: clampText(item.description, 500),
     imageUrl: item.imageUrl ? clampText(item.imageUrl, 450000) : undefined,
+    compositions: sanitizedCompositions,
     available: Boolean(item.available),
   });
   try {
     if (isNew) {
-      await setDoc(doc(db, 'menuItems', item.id), {
-        id: item.id,
-        ownerId: uid,
-        workspaceId: STORE_WORKSPACE_ID,
-        ...base,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const usedCodes = new Set(
+        existingItems.map((m) => (m.code || '').trim().toUpperCase()).filter(Boolean),
+      );
+      const maxExisting = getMaxSequenceFromCodes(existingItems);
+      const wsRef = doc(db, 'workspaces', STORE_WORKSPACE_ID);
+      const itemRef = doc(db, 'menuItems', item.id);
+
+      const finalCode = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        const wsLastSeq = wsSnap.exists()
+          ? Math.max(0, Math.floor(Number(wsSnap.data()?.lastMenuSeq) || 0))
+          : 0;
+        let seq = Math.max(wsLastSeq, maxExisting, 0) + 1;
+        while (usedCodes.has(formatSequenceCode(SYSTEM_CODE_PREFIXES.menu, seq, 3))) {
+          seq += 1;
+        }
+        const assignedCode = formatSequenceCode(SYSTEM_CODE_PREFIXES.menu, seq, 3);
+
+        if (wsSnap.exists()) {
+          tx.update(wsRef, {
+            lastMenuSeq: seq,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(
+            wsRef,
+            stripUndefined({
+              ownerId: uid,
+              ...buildDefaultWorkspaceSettings(),
+              lastMenuSeq: seq,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+          );
+        }
+
+        tx.set(itemRef, {
+          id: item.id,
+          ownerId: uid,
+          workspaceId: STORE_WORKSPACE_ID,
+          code: assignedCode,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        return assignedCode;
       });
-    } else {
-      await updateDoc(doc(db, 'menuItems', item.id), {
-        ...base,
-        updatedAt: serverTimestamp(),
-      });
+      return finalCode;
     }
+
+    await updateDoc(doc(db, 'menuItems', item.id), {
+      ...mutableFields,
+      updatedAt: serverTimestamp(),
+    });
+    return item.code;
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
@@ -539,7 +818,12 @@ export async function deleteMenuItemDoc(itemId: string) {
   }
 }
 
-export async function savePackageDoc(uid: string, pkg: PackageRecord, isNew: boolean) {
+export async function savePackageDoc(
+  uid: string,
+  pkg: PackageRecord,
+  isNew: boolean,
+  existingPackages: Array<{ code?: string }> = [],
+): Promise<string> {
   const path = `packages/${pkg.id}`;
   const sanitizedItems = pkg.items
     .slice(0, 50)
@@ -548,8 +832,7 @@ export async function savePackageDoc(uid: string, pkg: PackageRecord, isNew: boo
       name: clampText(it.name, 120),
       qty: Math.max(1, Number(it.qty) || 1),
     }));
-  const base = stripUndefined({
-    code: clampText(pkg.code, 40),
+  const mutableFields = stripUndefined({
     name: clampText(pkg.name, 120),
     pax: Math.max(1, Math.min(10000, Math.round(Number(pkg.pax) || 1))),
     price: Math.max(0, Number(pkg.price) || 0),
@@ -560,20 +843,62 @@ export async function savePackageDoc(uid: string, pkg: PackageRecord, isNew: boo
   });
   try {
     if (isNew) {
-      await setDoc(doc(db, 'packages', pkg.id), {
-        id: pkg.id,
-        ownerId: uid,
-        workspaceId: STORE_WORKSPACE_ID,
-        ...base,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const usedCodes = new Set(
+        existingPackages.map((p) => (p.code || '').trim().toUpperCase()).filter(Boolean),
+      );
+      const maxExisting = getMaxSequenceFromCodes(existingPackages);
+      const wsRef = doc(db, 'workspaces', STORE_WORKSPACE_ID);
+      const pkgRef = doc(db, 'packages', pkg.id);
+
+      const finalCode = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        const wsLastSeq = wsSnap.exists()
+          ? Math.max(0, Math.floor(Number(wsSnap.data()?.lastPackageSeq) || 0))
+          : 0;
+        let seq = Math.max(wsLastSeq, maxExisting, 0) + 1;
+        while (usedCodes.has(formatSequenceCode(SYSTEM_CODE_PREFIXES.package, seq, 3))) {
+          seq += 1;
+        }
+        const assignedCode = formatSequenceCode(SYSTEM_CODE_PREFIXES.package, seq, 3);
+
+        if (wsSnap.exists()) {
+          tx.update(wsRef, {
+            lastPackageSeq: seq,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(
+            wsRef,
+            stripUndefined({
+              ownerId: uid,
+              ...buildDefaultWorkspaceSettings(),
+              lastPackageSeq: seq,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+          );
+        }
+
+        tx.set(pkgRef, {
+          id: pkg.id,
+          ownerId: uid,
+          workspaceId: STORE_WORKSPACE_ID,
+          code: assignedCode,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        return assignedCode;
       });
-    } else {
-      await updateDoc(doc(db, 'packages', pkg.id), {
-        ...base,
-        updatedAt: serverTimestamp(),
-      });
+      return finalCode;
     }
+
+    await updateDoc(doc(db, 'packages', pkg.id), {
+      ...mutableFields,
+      updatedAt: serverTimestamp(),
+    });
+    return pkg.code;
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
@@ -822,6 +1147,183 @@ export async function deleteEventDoc(eventId: string) {
   }
 }
 
+export async function saveIngredientDoc(uid: string, item: IngredientRecord, isNew: boolean) {
+  const path = `ingredients/${item.id}`;
+  const base = {
+    name: clampText(item.name.trim(), 120),
+    category: clampText(item.category.trim() || 'Lainnya', 60),
+    stock: Math.max(0, Number(item.stock) || 0),
+    minStock: Math.max(0, Number(item.minStock) || 0),
+    unit: clampText(item.unit.trim() || 'pcs', 30),
+    unitPrice:
+      typeof item.unitPrice === 'number' && item.unitPrice > 0
+        ? Math.max(0, Math.round(item.unitPrice))
+        : isNew
+        ? undefined
+        : deleteField(),
+    supplier: item.supplier?.trim()
+      ? clampText(item.supplier.trim(), 120)
+      : isNew
+      ? undefined
+      : deleteField(),
+    note: item.note?.trim()
+      ? clampText(item.note.trim(), 400)
+      : isNew
+      ? undefined
+      : deleteField(),
+    updatedDate: clampText(item.updatedDate || getTodayIso(), 10),
+  };
+  try {
+    if (isNew) {
+      await setDoc(
+        doc(db, 'ingredients', item.id),
+        stripUndefined({
+          id: item.id,
+          ownerId: uid,
+          workspaceId: STORE_WORKSPACE_ID,
+          ...base,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    } else {
+      await updateDoc(doc(db, 'ingredients', item.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteIngredientDoc(ingredientId: string) {
+  const path = `ingredients/${ingredientId}`;
+  try {
+    await deleteDoc(doc(db, 'ingredients', ingredientId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveCalendarEventDoc(
+  uid: string,
+  entry: CalendarEventRecord,
+  isNew: boolean,
+) {
+  const path = `calendarEvents/${entry.id}`;
+  const base = {
+    title: clampText(entry.title.trim(), 140),
+    date: clampText(entry.date || getTodayIso(), 10),
+    time: entry.time?.trim()
+      ? clampText(entry.time.trim(), 5)
+      : isNew
+      ? undefined
+      : deleteField(),
+    category: entry.category,
+    note: entry.note?.trim()
+      ? clampText(entry.note.trim(), 400)
+      : isNew
+      ? undefined
+      : deleteField(),
+    done: Boolean(entry.done),
+  };
+  try {
+    if (isNew) {
+      await setDoc(
+        doc(db, 'calendarEvents', entry.id),
+        stripUndefined({
+          id: entry.id,
+          ownerId: uid,
+          workspaceId: STORE_WORKSPACE_ID,
+          ...base,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    } else {
+      await updateDoc(doc(db, 'calendarEvents', entry.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCalendarEventDoc(entryId: string) {
+  const path = `calendarEvents/${entryId}`;
+  try {
+    await deleteDoc(doc(db, 'calendarEvents', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveEquipmentNeedDoc(
+  uid: string,
+  item: EquipmentNeed,
+  isNew: boolean,
+) {
+  const path = `equipmentNeeds/${item.id}`;
+  const base = {
+    name: clampText(item.name.trim(), 140),
+    category: clampText(item.category.trim() || 'Lainnya', 60),
+    qty: Math.max(1, Math.round(Number(item.qty) || 1)),
+    unit: clampText(item.unit.trim() || 'unit', 30),
+    estimatedPrice:
+      typeof item.estimatedPrice === 'number' && item.estimatedPrice > 0
+        ? Math.max(0, Math.round(item.estimatedPrice))
+        : isNew
+        ? undefined
+        : deleteField(),
+    priority: item.priority,
+    status: item.status,
+    neededDate: item.neededDate?.trim()
+      ? clampText(item.neededDate.trim(), 10)
+      : isNew
+      ? undefined
+      : deleteField(),
+    note: item.note?.trim()
+      ? clampText(item.note.trim(), 400)
+      : isNew
+      ? undefined
+      : deleteField(),
+  };
+  try {
+    if (isNew) {
+      await setDoc(
+        doc(db, 'equipmentNeeds', item.id),
+        stripUndefined({
+          id: item.id,
+          ownerId: uid,
+          workspaceId: STORE_WORKSPACE_ID,
+          ...base,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    } else {
+      await updateDoc(doc(db, 'equipmentNeeds', item.id), {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteEquipmentNeedDoc(equipmentId: string) {
+  const path = `equipmentNeeds/${equipmentId}`;
+  try {
+    await deleteDoc(doc(db, 'equipmentNeeds', equipmentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
   const sanitizedItems = order.items.slice(0, 50).map((item) =>
     stripUndefined({
@@ -831,6 +1333,14 @@ function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
       packagePax:
         typeof item.packagePax === 'number' && item.packagePax > 0
           ? Math.max(1, Math.min(10000, Math.round(item.packagePax)))
+          : undefined,
+      packageItems:
+        Array.isArray(item.packageItems) && item.packageItems.length > 0
+          ? item.packageItems.slice(0, 50).map((sub) => ({
+              menuItemId: clampText(sub.menuItemId, 128),
+              name: clampText(sub.name, 120),
+              qty: Math.max(1, Number(sub.qty) || 1),
+            }))
           : undefined,
       name: clampText(item.name, 120),
       categoryName: clampText(item.categoryName, 100),
@@ -847,6 +1357,7 @@ function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
     code: clampText(order.code, 40),
     slug: order.slug ? clampText(slugify(order.slug), 120) : undefined,
     source: order.source,
+    inputDate: order.inputDate ? clampText(order.inputDate, 10) : undefined,
     date: order.date || getTodayIso(),
     time: order.time || '00:00',
     orderType: order.orderType,
@@ -869,6 +1380,12 @@ function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
       typeof order.partialPaymentAmount === 'number'
         ? Math.max(0, order.partialPaymentAmount)
         : undefined,
+    settlementAmount:
+      typeof order.settlementAmount === 'number'
+        ? Math.max(0, order.settlementAmount)
+        : undefined,
+    settlementNote: order.settlementNote ? clampText(order.settlementNote, 500) : undefined,
+    settlementDate: order.settlementDate ? clampText(order.settlementDate, 10) : undefined,
     amountPaid: typeof order.amountPaid === 'number' ? Math.max(0, order.amountPaid) : undefined,
     change: typeof order.change === 'number' ? Math.max(0, order.change) : undefined,
     status: order.status,
@@ -879,22 +1396,122 @@ function buildOrderPayload(uid: string, order: Order): Record<string, unknown> {
   });
 }
 
-export async function createOrderDoc(uid: string, order: Order) {
+export async function createOrderDoc(
+  uid: string,
+  order: Order,
+  existingOrders: Array<{ code?: string }> = [],
+  invoicePrefix: string = SYSTEM_CODE_PREFIXES.invoice,
+): Promise<Order> {
   const path = `orders/${order.id}`;
   try {
-    await setDoc(doc(db, 'orders', order.id), buildOrderPayload(uid, order));
+    const fallbackPrefix = order.eventId
+      ? SYSTEM_CODE_PREFIXES.eventOrder
+      : order.source === 'input_pesanan'
+      ? SYSTEM_CODE_PREFIXES.inputOrder
+      : SYSTEM_CODE_PREFIXES.posOrder;
+    const prefix = extractOrderPrefix(order.code, fallbackPrefix);
+    const usedCodes = new Set(
+      existingOrders.map((o) => (o.code || '').trim().toUpperCase()).filter(Boolean),
+    );
+    const usedSuffixNumbers = new Set(
+      existingOrders.map((o) => extractNumericSuffix(o.code)).filter((n) => n > 0),
+    );
+    const maxExisting = getMaxSequenceFromCodes(existingOrders);
+
+    const wsRef = doc(db, 'workspaces', STORE_WORKSPACE_ID);
+    const orderRef = doc(db, 'orders', order.id);
+
+    const finalizedOrder = await runTransaction(db, async (tx) => {
+      const wsSnap = await tx.get(wsRef);
+      const wsLastSeq = wsSnap.exists()
+        ? Math.max(0, Math.floor(Number(wsSnap.data()?.lastOrderSeq) || 0))
+        : 0;
+      let seq = Math.max(wsLastSeq, maxExisting, 0) + 1;
+      while (
+        usedCodes.has(formatSequenceCode(prefix, seq, 4)) ||
+        usedSuffixNumbers.has(seq)
+      ) {
+        seq += 1;
+      }
+      const assignedCode = formatSequenceCode(prefix, seq, 4);
+      const nextOrder: Order = {
+        ...order,
+        code: assignedCode,
+        slug: buildOrderSlug({ ...order, code: assignedCode }, invoicePrefix),
+      };
+
+      if (wsSnap.exists()) {
+        tx.update(wsRef, {
+          lastOrderSeq: seq,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(
+          wsRef,
+          stripUndefined({
+            ownerId: uid,
+            ...buildDefaultWorkspaceSettings(),
+            lastOrderSeq: seq,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      tx.set(orderRef, buildOrderPayload(uid, nextOrder));
+      return nextOrder;
+    });
+
+    return finalizedOrder;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
-export async function updateOrderStatusDoc(orderId: string, status: OrderStatus) {
+export interface OrderPaymentStatusUpdate {
+  status: OrderStatus;
+  paymentType?: PaymentType;
+  settlementAmount?: number;
+  settlementNote?: string;
+  settlementDate?: string;
+}
+
+export async function updateOrderStatusDoc(
+  orderId: string,
+  update: OrderStatus | OrderPaymentStatusUpdate,
+) {
   const path = `orders/${orderId}`;
+  const normalized: OrderPaymentStatusUpdate =
+    typeof update === 'string' ? { status: update } : update;
+  const payload: Record<string, unknown> = {
+    status: normalized.status,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (normalized.paymentType !== undefined) {
+    payload.paymentType = normalized.paymentType;
+  }
+
+  if (normalized.paymentType === 'sebagian') {
+    payload.settlementAmount = deleteField();
+    payload.settlementNote = deleteField();
+    payload.settlementDate = deleteField();
+  } else {
+    if (typeof normalized.settlementAmount === 'number') {
+      payload.settlementAmount = Math.max(0, normalized.settlementAmount);
+    }
+    if (normalized.settlementNote !== undefined) {
+      payload.settlementNote = normalized.settlementNote.trim()
+        ? clampText(normalized.settlementNote.trim(), 500)
+        : deleteField();
+    }
+    if (normalized.settlementDate) {
+      payload.settlementDate = clampText(normalized.settlementDate, 10);
+    }
+  }
+
   try {
-    await updateDoc(doc(db, 'orders', orderId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'orders', orderId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1087,12 +1704,21 @@ export async function clearAllWorkspaceData() {
     'categories',
     'customers',
     'events',
+    'ingredients',
+    'calendarEvents',
+    'equipmentNeeds',
     'staffUsers',
     'roles',
     'staffMembers',
   ];
   try {
     await saveWorkspaceSettings(buildDefaultWorkspaceSettings());
+    await updateDoc(doc(db, 'workspaces', STORE_WORKSPACE_ID), {
+      lastOrderSeq: 0,
+      lastMenuSeq: 0,
+      lastPackageSeq: 0,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
     for (const colName of collections) {
       const snap = await getDocs(
         query(collection(db, colName), where('workspaceId', '==', STORE_WORKSPACE_ID), limit(500)),
@@ -1121,13 +1747,17 @@ export async function importWorkspaceSnapshot(
       }
     }
     if (payload.menuItems) {
+      const importedMenus: MenuItem[] = [];
       for (const item of payload.menuItems) {
-        await saveMenuItemDoc(uid, item, true);
+        const assignedCode = await saveMenuItemDoc(uid, item, true, importedMenus);
+        importedMenus.push({ ...item, code: assignedCode });
       }
     }
     if (payload.packages) {
+      const importedPackages: PackageRecord[] = [];
       for (const pkg of payload.packages) {
-        await savePackageDoc(uid, pkg, true);
+        const assignedCode = await savePackageDoc(uid, pkg, true, importedPackages);
+        importedPackages.push({ ...pkg, code: assignedCode });
       }
     }
     if (payload.tables) {
@@ -1154,13 +1784,43 @@ export async function importWorkspaceSnapshot(
       }
     }
     if (payload.orders) {
+      const importedOrders: Order[] = [];
+      const invPrefix = SYSTEM_CODE_PREFIXES.invoice;
       for (const ord of payload.orders) {
-        await createOrderDoc(uid, ord);
+        const savedOrder = await createOrderDoc(uid, ord, importedOrders, invPrefix);
+        importedOrders.push(savedOrder);
+      }
+    }
+    if (payload.ingredients) {
+      for (const ing of payload.ingredients) {
+        await saveIngredientDoc(uid, ing, true);
+      }
+    }
+    if (payload.calendarEvents) {
+      for (const cal of payload.calendarEvents) {
+        await saveCalendarEventDoc(uid, cal, true);
+      }
+    }
+    if (payload.equipmentNeeds) {
+      for (const eq of payload.equipmentNeeds) {
+        await saveEquipmentNeedDoc(uid, eq, true);
       }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'workspaces');
   }
+}
+
+function formatTimestampToIsoDate(ts: unknown): string | undefined {
+  if (!ts || typeof ts !== 'object') return undefined;
+  const maybeTs = ts as { toDate?: () => Date };
+  if (typeof maybeTs.toDate !== 'function') return undefined;
+  const dt = maybeTs.toDate();
+  if (Number.isNaN(dt.getTime())) return undefined;
+  const year = dt.getFullYear();
+  const month = String(dt.getMonth() + 1).padStart(2, '0');
+  const day = String(dt.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function mapOrderDoc(d: DocumentData): Order {
@@ -1169,6 +1829,10 @@ function mapOrderDoc(d: DocumentData): Order {
     code: String(d.code || ''),
     slug: typeof d.slug === 'string' && d.slug ? d.slug : undefined,
     source: d.source === 'pos' || d.source === 'input_pesanan' ? d.source : undefined,
+    inputDate:
+      typeof d.inputDate === 'string' && d.inputDate
+        ? d.inputDate
+        : formatTimestampToIsoDate(d.createdAt),
     date: String(d.date || getTodayIso()),
     time: String(d.time || '00:00'),
     orderType: d.orderType || 'dine_in',
@@ -1187,6 +1851,9 @@ function mapOrderDoc(d: DocumentData): Order {
     paymentMethod: d.paymentMethod || 'Tunai',
     paymentType: d.paymentType,
     partialPaymentAmount: typeof d.partialPaymentAmount === 'number' ? d.partialPaymentAmount : undefined,
+    settlementAmount: typeof d.settlementAmount === 'number' ? d.settlementAmount : undefined,
+    settlementNote: typeof d.settlementNote === 'string' && d.settlementNote ? d.settlementNote : undefined,
+    settlementDate: typeof d.settlementDate === 'string' && d.settlementDate ? d.settlementDate : undefined,
     amountPaid: typeof d.amountPaid === 'number' ? d.amountPaid : undefined,
     change: typeof d.change === 'number' ? d.change : undefined,
     status: (d.status as OrderStatus) || 'Menunggu',

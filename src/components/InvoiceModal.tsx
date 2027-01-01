@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy, Download, FileText, MessageCircle, Printer, X } from 'lucide-react';
-import type { EventRecord, GlobalSettings, Order } from '../types';
+import type { EventRecord, GlobalSettings, Order, PackageRecord } from '../types';
 import { formatRupiah, formatShortDate } from '../utils/format';
 import { downloadInvoicePdf } from '../utils/invoicePdf';
 import { getOrderInvoiceSlug, getPublicInvoiceUrl } from '../utils/invoiceSlug';
@@ -13,6 +13,7 @@ interface InvoiceModalProps {
   order: Order | null;
   settings: GlobalSettings;
   events: EventRecord[];
+  packages?: PackageRecord[];
   onClose: () => void;
   onSwitchToReceipt?: (order: Order) => void;
 }
@@ -21,6 +22,7 @@ export function InvoiceModal({
   order,
   settings,
   events,
+  packages,
   onClose,
   onSwitchToReceipt,
 }: InvoiceModalProps) {
@@ -38,7 +40,7 @@ export function InvoiceModal({
     if (downloadingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadInvoicePdf(order, settings, events);
+      await downloadInvoicePdf(order, settings, events, packages);
     } finally {
       setDownloadingPdf(false);
     }
@@ -64,7 +66,7 @@ export function InvoiceModal({
   };
 
   const handleWhatsAppShare = () => {
-    openWhatsAppShare(order, settings);
+    openWhatsAppShare(order, settings, packages);
   };
 
   return (
@@ -101,7 +103,13 @@ export function InvoiceModal({
 
         {/* Printable Invoice Document Body */}
         <div className="max-h-[72vh] overflow-y-auto print:max-h-none print:overflow-visible">
-          <InvoiceDocument order={order} settings={settings} events={events} variant="modal" />
+          <InvoiceDocument
+            order={order}
+            settings={settings}
+            events={events}
+            packages={packages}
+            variant="modal"
+          />
         </div>
 
         {/* Modal Footer Actions */}

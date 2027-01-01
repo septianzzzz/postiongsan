@@ -14,11 +14,14 @@ import {
 import type {
   AllowedImageFormat,
   BackupInterval,
+  CalendarEventRecord,
   Category,
   Customer,
   DatabaseMode,
+  EquipmentNeed,
   EventRecord,
   GlobalSettings,
+  IngredientRecord,
   MenuItem,
   Order,
   PackageRecord,
@@ -39,6 +42,9 @@ export interface AppDataSnapshot {
   customers: Customer[];
   roles: RoleDefinition[];
   users: UserAccount[];
+  ingredients?: IngredientRecord[];
+  calendarEvents?: CalendarEventRecord[];
+  equipmentNeeds?: EquipmentNeed[];
 }
 
 interface PengaturanDatabasePageProps {
@@ -164,6 +170,9 @@ export function PengaturanDatabasePage({
         { label: 'Kategori Menu', count: dataSnapshot.categories.length },
         { label: 'Pelanggan', count: dataSnapshot.customers.length },
         { label: 'Event', count: dataSnapshot.events.length },
+        { label: 'Bahan', count: dataSnapshot.ingredients?.length || 0 },
+        { label: 'Jadwal Kalender', count: dataSnapshot.calendarEvents?.length || 0 },
+        { label: 'Kebutuhan Perlengkapan', count: dataSnapshot.equipmentNeeds?.length || 0 },
         { label: 'User', count: dataSnapshot.users.length },
         { label: 'Role User', count: dataSnapshot.roles.length },
       ],
@@ -242,6 +251,9 @@ export function PengaturanDatabasePage({
           { key: 'events', label: 'Event' },
           { key: 'orders', label: 'Pesanan' },
           { key: 'customers', label: 'Pelanggan' },
+          { key: 'ingredients', label: 'Bahan' },
+          { key: 'calendarEvents', label: 'Jadwal Kalender' },
+          { key: 'equipmentNeeds', label: 'Kebutuhan Perlengkapan' },
           { key: 'roles', label: 'Role User' },
           { key: 'users', label: 'User' },
         ];

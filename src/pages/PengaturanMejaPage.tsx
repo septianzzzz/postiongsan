@@ -9,7 +9,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Order, TableRecord, TableStatus } from '../types';
+import type { GlobalSettings, Order, TableRecord, TableStatus } from '../types';
+import { INITIAL_SETTINGS } from '../data/mockData';
 import {
   getTableOccupancy,
   normalizeTableNumber,
@@ -19,6 +20,8 @@ import {
 interface PengaturanMejaPageProps {
   tables: TableRecord[];
   orders: Order[];
+  settings: GlobalSettings;
+  onSaveSettings: (next: GlobalSettings) => void;
   onSaveTable: (table: TableRecord, isNew: boolean) => void;
   onBulkCreateTables: (newTables: TableRecord[]) => void;
   onUpdateTableStatus: (
@@ -50,14 +53,107 @@ function formatNumberWithPadding(prefix: string, num: number, padTwoDigits: bool
 export function PengaturanMejaPage({
   tables,
   orders,
+  settings,
+  onSaveSettings,
   onSaveTable,
   onBulkCreateTables,
   onUpdateTableStatus,
   onToggleActive,
   onDeleteTable,
 }: PengaturanMejaPageProps) {
+  const [activeTab, setActiveTab] = useState<'meja' | 'area'>('meja');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | TableStatus>('all');
+
+  // Area / Lokasi management state
+  const tableAreas = useMemo(
+    () => (Array.isArray(settings.tableAreas) ? settings.tableAreas : INITIAL_SETTINGS.tableAreas),
+    [settings.tableAreas],
+  );
+  const [newAreaName, setNewAreaName] = useState('');
+  const [areaError, setAreaError] = useState('');
+  const [editingAreaOriginal, setEditingAreaOriginal] = useState<string | null>(null);
+  const [editingAreaValue, setEditingAreaValue] = useState('');
+
+  const tableCountByArea = useMemo(() => {
+    const counts: Record<string, number> = {};
+    tables.forEach((t) => {
+      const key = (t.area || '').trim();
+      if (key) counts[key] = (counts[key] || 0) + 1;
+    });
+    return counts;
+  }, [tables]);
+
+  const handleAddArea = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newAreaName.trim().slice(0, 80);
+    if (!cleaned) {
+      setAreaError('Nama area / lokasi wajib diisi.');
+      return;
+    }
+    if (tableAreas.length >= 50) {
+      setAreaError('Maksimal 50 area / lokasi yang dapat disimpan.');
+      return;
+    }
+    if (tableAreas.some((a) => a.toLowerCase() === cleaned.toLowerCase())) {
+      setAreaError(`Area "${cleaned}" sudah terdaftar.`);
+      return;
+    }
+    setAreaError('');
+    onSaveSettings({
+      ...settings,
+      tableAreas: [...tableAreas, cleaned],
+    });
+    setNewAreaName('');
+  };
+
+  const handleStartEditArea = (areaName: string) => {
+    setAreaError('');
+    setEditingAreaOriginal(areaName);
+    setEditingAreaValue(areaName);
+  };
+
+  const handleCancelEditArea = () => {
+    setEditingAreaOriginal(null);
+    setEditingAreaValue('');
+    setAreaError('');
+  };
+
+  const handleSaveEditArea = (original: string) => {
+    const cleaned = editingAreaValue.trim().slice(0, 80);
+    if (!cleaned) {
+      setAreaError('Nama area / lokasi tidak boleh kosong.');
+      return;
+    }
+    if (
+      cleaned.toLowerCase() !== original.toLowerCase() &&
+      tableAreas.some((a) => a.toLowerCase() === cleaned.toLowerCase())
+    ) {
+      setAreaError(`Area "${cleaned}" sudah terdaftar.`);
+      return;
+    }
+    setAreaError('');
+    const nextAreas = tableAreas.map((a) => (a === original ? cleaned : a));
+    onSaveSettings({
+      ...settings,
+      tableAreas: nextAreas,
+    });
+    setEditingAreaOriginal(null);
+    setEditingAreaValue('');
+  };
+
+  const handleDeleteArea = (areaName: string) => {
+    setAreaError('');
+    const nextAreas = tableAreas.filter((a) => a !== areaName);
+    onSaveSettings({
+      ...settings,
+      tableAreas: nextAreas,
+    });
+    if (editingAreaOriginal === areaName) {
+      setEditingAreaOriginal(null);
+      setEditingAreaValue('');
+    }
+  };
 
   // Modal Tambah / Ubah Meja
   const [editorOpen, setEditorOpen] = useState(false);
@@ -269,6 +365,189 @@ export function PengaturanMejaPage({
   return (
     <>
       <div className="space-y-5">
+        {/* Tab Menu Pengaturan Meja */}
+        <div
+          role="tablist"
+          aria-label="Tab pengaturan meja"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'meja'}
+            onClick={() => setActiveTab('meja')}
+            className={`px-4 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'meja'
+                ? 'bg-[#0F5132] text-white'
+                : 'bg-white border border-[#E4E7EC] text-[#4B5563] hover:bg-[#F2F4F7] hover:text-[#111827]'
+            }`}
+          >
+            Daftar Meja ({tables.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'area'}
+            onClick={() => setActiveTab('area')}
+            className={`px-4 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'area'
+                ? 'bg-[#0F5132] text-white'
+                : 'bg-white border border-[#E4E7EC] text-[#4B5563] hover:bg-[#F2F4F7] hover:text-[#111827]'
+            }`}
+          >
+            Area / Lokasi ({tableAreas.length})
+          </button>
+        </div>
+
+        {activeTab === 'area' ? (
+          <section className="bg-white border border-[#E4E7EC] rounded-xl overflow-hidden max-w-3xl">
+            <div className="p-5 border-b border-[#E4E7EC]">
+              <h2 className="font-display text-[16px] font-semibold text-[#111827]">
+                Daftar Area / Lokasi Meja
+              </h2>
+              <p className="text-[13px] text-[#6B7280] mt-0.5">
+                Nilai yang ditambahkan di sini akan menjadi pilihan dropdown pada kolom{' '}
+                <strong className="text-[#374151]">Area / Lokasi</strong> saat menambah atau
+                mengubah meja.
+              </p>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {areaError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 rounded-lg bg-[#FFF1F2] border border-[#FECDD3] text-[12.5px] font-medium text-[#BE123C]"
+                >
+                  {areaError}
+                </div>
+              )}
+
+              <form onSubmit={handleAddArea} noValidate className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text"
+                  value={newAreaName}
+                  onChange={(e) => {
+                    setNewAreaName(e.target.value);
+                    if (areaError) setAreaError('');
+                  }}
+                  maxLength={80}
+                  placeholder="Contoh: Indoor, Outdoor, VIP, Rooftop..."
+                  aria-label="Nama area atau lokasi baru"
+                  className="flex-1 h-10 px-3.5 rounded-lg border border-[#D0D5DD] bg-white text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg bg-[#0F5132] hover:bg-[#0B3E26] text-white text-[13px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Tambah Area</span>
+                </button>
+              </form>
+
+              {tableAreas.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#D0D5DD] bg-[#F8F9FA] px-4 py-8 text-center">
+                  <p className="text-[14px] font-medium text-[#111827]">
+                    Belum ada area / lokasi
+                  </p>
+                  <p className="text-[12.5px] text-[#6B7280] mt-1">
+                    Tambahkan nama area di atas agar muncul di pilihan dropdown meja.
+                  </p>
+                </div>
+              ) : (
+                <div className="border border-[#E4E7EC] rounded-lg overflow-hidden">
+                  <table className="w-full text-[13.5px]">
+                    <thead>
+                      <tr className="bg-[#F8F9FA] text-[#4B5563] text-left border-b border-[#E4E7EC]">
+                        <th className="px-4 py-2.5 font-medium">Nama Area / Lokasi</th>
+                        <th className="px-4 py-2.5 font-medium w-32 text-right">Jumlah Meja</th>
+                        <th className="px-4 py-2.5 font-medium w-36 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F2F4F7]">
+                      {tableAreas.map((areaName) => {
+                        const isEditing = editingAreaOriginal === areaName;
+                        const count = tableCountByArea[areaName] || 0;
+                        return (
+                          <tr key={areaName} className="hover:bg-[#F8F9FA]/70">
+                            <td className="px-4 py-2.5">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  value={editingAreaValue}
+                                  onChange={(e) => {
+                                    setEditingAreaValue(e.target.value);
+                                    if (areaError) setAreaError('');
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleSaveEditArea(areaName);
+                                    } else if (e.key === 'Escape') {
+                                      handleCancelEditArea();
+                                    }
+                                  }}
+                                  maxLength={80}
+                                  autoFocus
+                                  aria-label={`Ubah nama area ${areaName}`}
+                                  className="w-full h-9 px-3 rounded-lg border border-[#0F5132] bg-white text-[13.5px] text-[#111827] focus:outline-none"
+                                />
+                              ) : (
+                                <span className="font-medium text-[#111827]">{areaName}</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#6B7280] whitespace-nowrap">
+                              {count} meja
+                            </td>
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveEditArea(areaName)}
+                                    className="text-[12.5px] font-semibold text-[#0F5132] hover:underline cursor-pointer"
+                                  >
+                                    Simpan
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleCancelEditArea}
+                                    className="text-[12.5px] font-medium text-[#6B7280] hover:text-[#111827] hover:underline cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditArea(areaName)}
+                                    aria-label={`Ubah area ${areaName}`}
+                                    className="p-1.5 rounded-lg border border-[#E4E7EC] bg-white hover:bg-[#F2F4F7] text-[#374151] cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteArea(areaName)}
+                                    aria-label={`Hapus area ${areaName}`}
+                                    className="p-1.5 rounded-lg border border-[#FECDD3] bg-white hover:bg-[#FFF1F2] text-[#BE123C] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+        ) : (
+          <>
         {/* Ringkasan Status Meja */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white border border-[#E4E7EC] rounded-xl p-4">
@@ -501,6 +780,8 @@ export function PengaturanMejaPage({
             </div>
           )}
         </section>
+          </>
+        )}
       </div>
 
       {/* Modal Tambah / Ubah Meja */}
@@ -572,14 +853,22 @@ export function PengaturanMejaPage({
                   >
                     Area / Lokasi (Opsional)
                   </label>
-                  <input
+                  <select
                     id="tbl-area"
-                    type="text"
                     value={formArea}
                     onChange={(e) => setFormArea(e.target.value)}
-                    placeholder="Indoor / Outdoor / VIP"
-                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[14px] focus:border-[#0F5132] focus:outline-none"
-                  />
+                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] bg-white text-[14px] text-[#111827] focus:border-[#0F5132] focus:outline-none cursor-pointer"
+                  >
+                    <option value="">-- Pilih Area / Lokasi --</option>
+                    {tableAreas.map((areaName) => (
+                      <option key={areaName} value={areaName}>
+                        {areaName}
+                      </option>
+                    ))}
+                    {formArea && !tableAreas.includes(formArea) && (
+                      <option value={formArea}>{formArea} (belum terdaftar)</option>
+                    )}
+                  </select>
                 </div>
                 <div>
                   <label
@@ -797,14 +1086,19 @@ export function PengaturanMejaPage({
                   >
                     Area (Opsional)
                   </label>
-                  <input
+                  <select
                     id="bulk-area"
-                    type="text"
                     value={bulkArea}
                     onChange={(e) => setBulkArea(e.target.value)}
-                    placeholder="Indoor"
-                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[14px] focus:border-[#0F5132] focus:outline-none"
-                  />
+                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] bg-white text-[14px] text-[#111827] focus:border-[#0F5132] focus:outline-none cursor-pointer"
+                  >
+                    <option value="">-- Tanpa Area --</option>
+                    {tableAreas.map((areaName) => (
+                      <option key={areaName} value={areaName}>
+                        {areaName}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label

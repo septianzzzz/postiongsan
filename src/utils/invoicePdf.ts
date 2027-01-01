@@ -1,7 +1,8 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { EventRecord, GlobalSettings, Order } from '../types';
+import type { EventRecord, GlobalSettings, Order, PackageRecord } from '../types';
 import { formatOrderType, formatRupiah, formatShortDate } from './format';
+import { resolveOrderItemPackageContents } from './packageDisplay';
 import { formatInvoiceNumber } from '../components/InvoiceDocument';
 
 function fmtRp(amount: number): string {
@@ -38,6 +39,7 @@ export async function downloadInvoicePdf(
   order: Order,
   settings: GlobalSettings,
   events: EventRecord[],
+  packages?: PackageRecord[],
 ): Promise<void> {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -58,7 +60,11 @@ export async function downloadInvoicePdf(
     settings.address ||
     '-';
   const totalItemCount = order.items.reduce((sum, item) => sum + item.qty, 0);
-  const isPaid = order.status === 'Selesai';
+  const isPaid = order.paymentType !== 'sebagian' && order.status === 'Selesai';
+  const hasSettlementInfo =
+    order.settlementAmount !== undefined ||
+    Boolean(order.settlementDate) ||
+    Boolean(order.settlementNote?.trim());
 
   let cursorY = margin;
 
@@ -117,9 +123,16 @@ export async function downloadInvoicePdf(
   } else {
     doc.setTextColor(180, 83, 9);
   }
-  doc.text(isPaid ? 'Lunas' : `Status: ${order.status}`, pageWidth - margin, cursorY + 16, {
-    align: 'right',
-  });
+  doc.text(
+    isPaid
+      ? 'Lunas'
+      : order.paymentType === 'sebagian'
+      ? 'Status: Sebagian'
+      : `Status: ${order.status}`,
+    pageWidth - margin,
+    cursorY + 16,
+    { align: 'right' },
+  );
 
   cursorY = Math.max(leftHeaderY, cursorY + 20) + 3;
   doc.setDrawColor(228, 231, 236);
@@ -183,8 +196,17 @@ export async function downloadInvoicePdf(
 
   // Items Table
   const tableRows = order.items.map((item) => {
-    const desc = item.note ? `${item.name}\n${item.note}` : item.name;
-    return [desc, String(item.qty), fmtRp(item.price), fmtRp(item.price * item.qty)];
+    const packageContents = resolveOrderItemPackageContents(item, packages);
+    const lines = [item.name];
+    if (packageContents.length > 0) {
+      for (const sub of packageContents) {
+        lines.push(`  - ${sub.qty}x ${sub.name}`);
+      }
+    }
+    if (item.note) {
+      lines.push(item.note);
+    }
+    return [lines.join('\n'), String(item.qty), fmtRp(item.price), fmtRp(item.price * item.qty)];
   });
 
   autoTable(doc, {
@@ -219,12 +241,12 @@ export async function downloadInvoicePdf(
   cursorY = (lastTable?.finalY ?? cursorY + 20) + 8;
 
   // Check page space for summary + signature
-  if (cursorY > pageHeight - 75) {
+  if (cursorY > pageHeight - (hasSettlementInfo ? 95 : 75)) {
     doc.addPage();
     cursorY = margin;
   }
 
-  // Summary Left: Bank Info + Terms
+  // Summary Left: Bank Info + Settlement Info + Terms
   const summaryStartY = cursorY;
   let leftSummaryY = summaryStartY;
   const leftBoxWidth = 92;
@@ -250,6 +272,55 @@ export async function downloadInvoicePdf(
     doc.setTextColor(107, 114, 128);
     doc.text(bankLines[1], margin + 3.5, leftSummaryY + 15);
     leftSummaryY += 23;
+  }
+
+  if (hasSettlementInfo) {
+    const noteText = order.settlementNote?.trim() || '-';
+    const noteLines = doc.splitTextToSize(noteText, leftBoxWidth - 32);
+    const rowCount =
+      (order.settlementAmount !== undefined ? 1 : 0) + (order.settlementDate ? 1 : 0);
+    const boxHeight = 11 + rowCount * 4.8 + Math.max(1, noteLines.length) * 4.2 + 2;
+
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(167, 243, 208);
+    doc.roundedRect(margin, leftSummaryY, leftBoxWidth, boxHeight, 2, 2, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(15, 81, 50);
+    doc.text('Informasi Pelunasan', margin + 3.5, leftSummaryY + 5.5);
+
+    let lineY = leftSummaryY + 10.5;
+    doc.setFontSize(8.5);
+    if (order.settlementAmount !== undefined) {
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(75, 85, 99);
+      doc.text('Nominal', margin + 3.5, lineY);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(17, 24, 39);
+      doc.text(fmtRp(order.settlementAmount), margin + leftBoxWidth - 3.5, lineY, {
+        align: 'right',
+      });
+      lineY += 4.8;
+    }
+    if (order.settlementDate) {
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(75, 85, 99);
+      doc.text('Tanggal Pelunasan', margin + 3.5, lineY);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(17, 24, 39);
+      doc.text(formatShortDate(order.settlementDate), margin + leftBoxWidth - 3.5, lineY, {
+        align: 'right',
+      });
+      lineY += 4.8;
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(75, 85, 99);
+    doc.text('Keterangan', margin + 3.5, lineY);
+    doc.setTextColor(17, 24, 39);
+    doc.text(noteLines, margin + leftBoxWidth - 3.5, lineY, { align: 'right' });
+
+    leftSummaryY += boxHeight + 4;
   }
 
   if (settings.invoiceTerms) {

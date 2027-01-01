@@ -10,6 +10,9 @@ export type RouteKey =
   | 'menu-makanan'
   | 'paket'
   | 'pelanggan'
+  | 'lain-bahan'
+  | 'lain-kalender'
+  | 'lain-perlengkapan'
   | 'pengaturan-global'
   | 'pengaturan-pos'
   | 'pengaturan-meja'
@@ -17,6 +20,8 @@ export type RouteKey =
   | 'pengaturan-event'
   | 'pengaturan-invoice'
   | 'pengaturan-menu'
+  | 'pengaturan-bahan'
+  | 'pengaturan-perlengkapan'
   | 'pengaturan-user'
   | 'pengaturan-role'
   | 'pengaturan-database';
@@ -41,6 +46,13 @@ export interface Category {
   sortOrder: number;
 }
 
+export interface MenuCompositionItem {
+  ingredientId?: string;
+  name: string;
+  qty: number;
+  unit: string;
+}
+
 export interface MenuItem {
   id: string;
   code: string;
@@ -49,6 +61,7 @@ export interface MenuItem {
   price: number;
   description: string;
   imageUrl?: string;
+  compositions?: MenuCompositionItem[];
   available: boolean;
 }
 
@@ -75,6 +88,7 @@ export interface OrderItem {
   itemType?: 'menu' | 'paket';
   packageId?: string;
   packagePax?: number;
+  packageItems?: PackageItem[];
   name: string;
   categoryName: string;
   price: number;
@@ -87,6 +101,7 @@ export interface Order {
   code: string;
   slug?: string;
   source?: OrderSource;
+  inputDate?: string; // YYYY-MM-DD (tanggal penginputan)
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   orderType: OrderType;
@@ -105,6 +120,9 @@ export interface Order {
   paymentMethod: PaymentMethod;
   paymentType?: PaymentType;
   partialPaymentAmount?: number;
+  settlementAmount?: number;
+  settlementNote?: string;
+  settlementDate?: string;
   amountPaid?: number;
   change?: number;
   status: OrderStatus;
@@ -174,6 +192,22 @@ export interface GlobalSettings {
   storageMaxFileSizeMb: number;
   storageAllowedFormats: AllowedImageFormat[];
   storageAutoCompress: boolean;
+  ingredientCategories: string[];
+  ingredientUnits: string[];
+  defaultIngredientCategory: string;
+  defaultIngredientUnit: string;
+  defaultIngredientMinStock: number;
+  ingredientStockStep: number;
+  showIngredientLowStockAlert: boolean;
+  equipmentCategories: string[];
+  equipmentUnits: string[];
+  defaultEquipmentCategory: string;
+  defaultEquipmentUnit: string;
+  defaultEquipmentPriority: EquipmentPriority;
+  defaultEquipmentStatus: EquipmentStatus;
+  hideCompletedEquipmentByDefault: boolean;
+  requireEquipmentEstimatedPrice: boolean;
+  tableAreas: string[];
 }
 
 export type TableStatus = 'tersedia' | 'dipesan' | 'reservasi';
@@ -235,3 +269,45 @@ export interface ToastMessage {
   text: string;
   tone: 'success' | 'info' | 'warning';
 }
+
+export interface IngredientRecord {
+  id: string;
+  name: string;
+  category: string;
+  stock: number;
+  minStock: number;
+  unit: string;
+  unitPrice?: number;
+  supplier?: string;
+  note?: string;
+  updatedDate?: string; // YYYY-MM-DD
+}
+
+export type CalendarEventCategory = 'Jadwal' | 'Belanja' | 'Persiapan' | 'Libur' | 'Lainnya';
+
+export interface CalendarEventRecord {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  time?: string; // HH:mm
+  category: CalendarEventCategory;
+  note?: string;
+  done: boolean;
+}
+
+export type EquipmentPriority = 'Rendah' | 'Sedang' | 'Tinggi';
+export type EquipmentStatus = 'Perlu Dibeli' | 'Dipesan' | 'Tersedia';
+
+export interface EquipmentNeed {
+  id: string;
+  name: string;
+  category: string;
+  qty: number;
+  unit: string;
+  estimatedPrice?: number;
+  priority: EquipmentPriority;
+  status: EquipmentStatus;
+  neededDate?: string; // YYYY-MM-DD
+  note?: string;
+}
+

@@ -250,7 +250,7 @@ export function downloadRekapPesananPdf({
     o.orderType === 'dine_in' ? o.tableNumber || '-' : o.pickupNote || '-',
     o.eventId ? eventMap[o.eventId] || '-' : 'Reguler',
     o.paymentMethod,
-    o.status,
+    o.paymentType === 'sebagian' ? 'Sebagian' : 'Lunas',
     fmtRp(o.total),
   ]);
 

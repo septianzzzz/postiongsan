@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Download, Printer } from 'lucide-react';
-import type { EventRecord, GlobalSettings, Order } from '../types';
+import type { EventRecord, GlobalSettings, Order, PackageRecord } from '../types';
 import { downloadInvoicePdf } from '../utils/invoicePdf';
 import { InvoiceDocument, formatInvoiceNumber } from './InvoiceDocument';
 
@@ -10,6 +10,7 @@ interface PublicInvoicePageProps {
   loading: boolean;
   settings: GlobalSettings;
   events: EventRecord[];
+  packages?: PackageRecord[];
 }
 
 export function PublicInvoicePage({
@@ -18,6 +19,7 @@ export function PublicInvoicePage({
   loading,
   settings,
   events,
+  packages,
 }: PublicInvoicePageProps) {
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const invoiceNo = order ? formatInvoiceNumber(order.code, settings.invoicePrefix) : '';
@@ -26,7 +28,7 @@ export function PublicInvoicePage({
     if (!order || downloadingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadInvoicePdf(order, settings, events);
+      await downloadInvoicePdf(order, settings, events, packages);
     } finally {
       setDownloadingPdf(false);
     }
@@ -108,7 +110,13 @@ export function PublicInvoicePage({
             aria-label={`Invoice ${invoiceNo}`}
             className="w-full max-w-[210mm] min-h-[297mm] bg-white border border-[#E4E7EC] shadow-sm print:shadow-none print:border-0 print:max-w-none print:w-full print:min-h-0 flex flex-col"
           >
-            <InvoiceDocument order={order} settings={settings} events={events} variant="a4" />
+            <InvoiceDocument
+              order={order}
+              settings={settings}
+              events={events}
+              packages={packages}
+              variant="a4"
+            />
           </article>
         )}
       </main>
