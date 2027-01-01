@@ -79,8 +79,9 @@ import {
   extractInvoiceSlugFromLocation,
 } from './utils/invoiceSlug';
 import { extractRouteFromLocation, syncAppUrl } from './utils/appRoutes';
+import { syncBrowserTabBranding } from './utils/browserBranding';
 import { Sidebar } from './components/Sidebar';
-import { TopHeader } from './components/TopHeader';
+import { ROUTE_META, TopHeader } from './components/TopHeader';
 import { ReceiptModal } from './components/ReceiptModal';
 import { InvoiceModal } from './components/InvoiceModal';
 import { PublicInvoicePage } from './components/PublicInvoicePage';
@@ -352,6 +353,19 @@ export default function App() {
       syncAppUrl(`/${activeRoute}`, true);
     }
   }, [publicInvoiceOrderId, needsLogin, activeRoute]);
+
+  useEffect(() => {
+    const pageTitle = publicInvoiceOrderId
+      ? 'Invoice'
+      : needsLogin
+      ? 'Masuk'
+      : ROUTE_META[activeRoute]?.title;
+    syncBrowserTabBranding({
+      businessName: settings.businessName,
+      logoUrl: settings.logoUrl,
+      pageTitle,
+    });
+  }, [settings.businessName, settings.logoUrl, publicInvoiceOrderId, needsLogin, activeRoute]);
 
   if (fatalError) {
     throw fatalError;

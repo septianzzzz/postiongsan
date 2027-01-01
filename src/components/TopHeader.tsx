@@ -10,7 +10,7 @@ interface TopHeaderProps {
   onAction?: () => void;
 }
 
-const ROUTE_META: Record<RouteKey, { parent?: string; title: string }> = {
+export const ROUTE_META: Record<RouteKey, { parent?: string; title: string }> = {
   dashboard: { title: 'Dashboard' },
   pos: { title: 'Point of Sale' },
   'input-pesanan': { title: 'Input Pesanan' },
