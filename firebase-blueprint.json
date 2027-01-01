@@ -13,6 +13,7 @@
         "phone": { "type": "string", "maxLength": 40 },
         "email": { "type": "string", "maxLength": 120 },
         "receiptFooter": { "type": "string", "maxLength": 250 },
+        "whatsappMessageFormat": { "type": "string", "maxLength": 2000 },
         "currency": { "type": "string", "enum": ["IDR"] },
         "taxPercent": { "type": "number" },
         "serviceChargePercent": { "type": "number" },
@@ -49,7 +50,7 @@
         "databaseName": { "type": "string", "maxLength": 120 },
         "autoBackupEnabled": { "type": "boolean" },
         "autoBackupInterval": { "type": "string", "enum": ["harian", "mingguan", "bulanan"] },
-        "storageProvider": { "type": "string", "enum": ["lokal", "object_storage"] },
+        "storageProvider": { "type": "string", "enum": ["lokal", "filebrowser", "object_storage"] },
         "storageBucketName": { "type": "string", "maxLength": 120 },
         "storageBaseUrl": { "type": "string", "maxLength": 300 },
         "storageMaxFileSizeMb": { "type": "number" },
@@ -256,6 +257,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "description": { "type": "string", "maxLength": 300 },
         "isSystem": { "type": "boolean" },
+        "hideUsersFromList": { "type": "boolean" },
         "permissions": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -278,6 +280,7 @@
         "roleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
         "outlet": { "type": "string", "maxLength": 120 },
         "active": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
         "lastActive": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

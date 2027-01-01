@@ -38,6 +38,8 @@ export const MODULE_LIST: Array<{ key: RouteKey; label: string; group: string }>
   { key: 'pengaturan-database', label: 'Database & Storage', group: 'Pengaturan' },
 ];
 
+import { DEFAULT_WHATSAPP_MESSAGE_FORMAT } from '../utils/whatsappMessage';
+
 export const INITIAL_SETTINGS: GlobalSettings = {
   businessName: 'SajiPOS',
   tagline: '',
@@ -45,6 +47,7 @@ export const INITIAL_SETTINGS: GlobalSettings = {
   phone: '',
   email: '',
   receiptFooter: '',
+  whatsappMessageFormat: DEFAULT_WHATSAPP_MESSAGE_FORMAT,
   currency: 'IDR',
   taxPercent: 0,
   serviceChargePercent: 0,
@@ -81,10 +84,10 @@ export const INITIAL_SETTINGS: GlobalSettings = {
   databaseName: '',
   autoBackupEnabled: false,
   autoBackupInterval: 'harian',
-  storageProvider: 'lokal',
-  storageBucketName: '',
-  storageBaseUrl: '',
-  storageMaxFileSizeMb: 2,
+  storageProvider: 'filebrowser',
+  storageBucketName: 'sajipos',
+  storageBaseUrl: 'https://browser.septianari.my.id',
+  storageMaxFileSizeMb: 5,
   storageAllowedFormats: ['PNG', 'JPG', 'WEBP'],
   storageAutoCompress: true,
 };

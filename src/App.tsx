@@ -897,7 +897,11 @@ export default function App() {
   };
 
   // Roles handlers
-  const handleCreateRole = (name: string, description: string): RoleDefinition => {
+  const handleCreateRole = (
+    name: string,
+    description: string,
+    hideUsersFromList = false,
+  ): RoleDefinition => {
     const emptyPerms = Object.fromEntries(
       MODULE_LIST.map((m) => [m.key, { view: m.key === 'pos', create: false, edit: false, delete: false }]),
     ) as RoleDefinition['permissions'];
@@ -905,6 +909,7 @@ export default function App() {
       id: `role-${Date.now()}`,
       name,
       description: description || 'Role kustom untuk kebutuhan operasional.',
+      hideUsersFromList: Boolean(hideUsersFromList),
       permissions: emptyPerms,
     };
     if (!requireDatabaseConnection()) return created;
@@ -917,6 +922,19 @@ export default function App() {
     const target = roles.find((r) => r.id === roleId);
     if (!target) return;
     runFirestoreAction(saveRoleDoc(uid, { ...target, name, description }, false));
+  };
+
+  const handleToggleRoleHideUsers = (roleId: string) => {
+    if (!requireDatabaseConnection()) return;
+    const target = roles.find((r) => r.id === roleId);
+    if (!target) return;
+    const nextHidden = !target.hideUsersFromList;
+    runFirestoreAction(
+      saveRoleDoc(uid, { ...target, hideUsersFromList: nextHidden }, false),
+      nextHidden
+        ? `User dengan role "${target.name}" disembunyikan dari daftar user.`
+        : `User dengan role "${target.name}" ditampilkan kembali di daftar user.`,
+    );
   };
 
   const handleTogglePermission = (
@@ -1116,6 +1134,7 @@ export default function App() {
             <PaketPage
               packages={packages}
               menuItems={menuItems}
+              settings={settings}
               onSavePackage={handleSavePackage}
               onToggleAvailability={handleTogglePackageAvailability}
               onDeletePackage={(id) => void handleDeletePackage(id)}
@@ -1226,6 +1245,7 @@ export default function App() {
               users={users}
               onCreateRole={handleCreateRole}
               onUpdateRoleMeta={handleUpdateRoleMeta}
+              onToggleHideUsers={handleToggleRoleHideUsers}
               onTogglePermission={handleTogglePermission}
               onDeleteRole={(id) => void handleDeleteRole(id)}
             />

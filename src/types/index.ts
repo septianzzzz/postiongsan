@@ -22,7 +22,7 @@ export type RouteKey =
   | 'pengaturan-database';
 
 export type DatabaseMode = 'memori' | 'eksternal';
-export type StorageProvider = 'lokal' | 'object_storage';
+export type StorageProvider = 'lokal' | 'filebrowser' | 'object_storage';
 export type AllowedImageFormat = 'PNG' | 'JPG' | 'WEBP' | 'SVG';
 export type BackupInterval = 'harian' | 'mingguan' | 'bulanan';
 
@@ -131,6 +131,7 @@ export interface GlobalSettings {
   phone: string;
   email: string;
   receiptFooter: string;
+  whatsappMessageFormat: string;
   currency: 'IDR';
   taxPercent: number;
   serviceChargePercent: number;
@@ -207,6 +208,7 @@ export interface UserAccount {
   roleId: string;
   outlet?: string;
   active: boolean;
+  hidden?: boolean;
   lastActive: string;
 }
 
@@ -224,6 +226,7 @@ export interface RoleDefinition {
   name: string;
   description: string;
   isSystem?: boolean;
+  hideUsersFromList?: boolean;
   permissions: Record<RouteKey, PermissionSet>;
 }
 

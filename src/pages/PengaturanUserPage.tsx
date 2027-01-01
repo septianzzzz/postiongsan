@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import type { RoleDefinition, UserAccount } from '../types';
 import { hashPassword } from '../utils/auth';
@@ -19,9 +19,42 @@ export function PengaturanUserPage({
   onDeleteUser,
 }: PengaturanUserPageProps) {
   const roleMap = useMemo(() => Object.fromEntries(roles.map((r) => [r.id, r.name])), [roles]);
+  const hiddenRoleIds = useMemo(
+    () => new Set(roles.filter((r) => Boolean(r.hideUsersFromList)).map((r) => r.id)),
+    [roles],
+  );
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
+  const [showHidden, setShowHidden] = useState(false);
+
+  const clickCountRef = useRef(0);
+  const clickTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleRevealZoneClick = () => {
+    clickCountRef.current += 1;
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+    }
+    if (clickCountRef.current >= 3) {
+      clickCountRef.current = 0;
+      clickTimerRef.current = null;
+      setShowHidden((prev) => !prev);
+      return;
+    }
+    clickTimerRef.current = window.setTimeout(() => {
+      clickCountRef.current = 0;
+      clickTimerRef.current = null;
+    }, 900);
+  };
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UserAccount | null>(null);
@@ -31,17 +64,22 @@ export function PengaturanUserPage({
   const [showPassword, setShowPassword] = useState(false);
   const [roleId, setRoleId] = useState(roles[0]?.id || '');
   const [active, setActive] = useState(true);
+  const [hidden, setHidden] = useState(false);
   const [formError, setFormError] = useState('');
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return users.filter((u) => {
       if (roleFilter !== 'all' && u.roleId !== roleFilter) return false;
-      const hay = `${u.name} ${u.username || ''} ${u.email || ''}`.toLowerCase();
-      if (q && !hay.includes(q)) return false;
+      const isUserHidden = Boolean(u.hidden) || hiddenRoleIds.has(u.roleId);
+      if (isUserHidden && !showHidden) return false;
+      if (q) {
+        const hay = `${u.name} ${u.username || ''} ${u.email || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [users, search, roleFilter]);
+  }, [users, search, roleFilter, hiddenRoleIds, showHidden]);
 
   const openCreate = () => {
     setEditing(null);
@@ -51,6 +89,7 @@ export function PengaturanUserPage({
     setShowPassword(false);
     setRoleId(roles[0]?.id || '');
     setActive(true);
+    setHidden(false);
     setFormError('');
     setModalOpen(true);
   };
@@ -63,6 +102,7 @@ export function PengaturanUserPage({
     setShowPassword(false);
     setRoleId(user.roleId);
     setActive(user.active);
+    setHidden(Boolean(user.hidden));
     setFormError('');
     setModalOpen(true);
   };
@@ -110,6 +150,7 @@ export function PengaturanUserPage({
       ...(passwordHash ? { passwordHash } : {}),
       roleId: roleId || roles[0]?.id || '',
       active,
+      hidden: Boolean(hidden),
       lastActive: editing ? editing.lastActive : 'Belum pernah masuk',
     };
 
@@ -120,8 +161,8 @@ export function PengaturanUserPage({
   return (
     <div className="space-y-5 max-w-5xl">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 min-w-0">
-          <div className="relative flex-1 max-w-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
+          <div className="relative w-full sm:w-72">
             <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -146,14 +187,31 @@ export function PengaturanUserPage({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg bg-[#0F5132] hover:bg-[#0B3E26] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Tambah User</span>
-        </button>
+        <div className="flex items-center gap-2 flex-1 min-w-0 justify-end">
+          <div
+            onClick={handleRevealZoneClick}
+            className="flex-1 h-10 min-w-[64px] select-none"
+            aria-hidden="true"
+          />
+          {showHidden && (
+            <button
+              type="button"
+              onClick={() => setShowHidden(false)}
+              className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[#374151] text-[12.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span>Sembunyikan Lagi</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg bg-[#0F5132] hover:bg-[#0B3E26] text-white text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah User</span>
+          </button>
+        </div>
       </div>
 
       <section className="bg-white border border-[#E4E7EC] rounded-xl overflow-hidden">
@@ -174,14 +232,26 @@ export function PengaturanUserPage({
                   <td colSpan={5} className="py-10 px-5 text-center text-[#6B7280]">
                     {users.length === 0
                       ? 'Belum ada data user. Klik Tambah User untuk membuat akun baru.'
+                      : search.trim() === '' && roleFilter === 'all'
+                      ? 'Belum ada user yang ditampilkan pada daftar.'
                       : 'Tidak ada user yang cocok dengan filter pencarian.'}
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((user) => (
+                filteredUsers.map((user) => {
+                  const hiddenByRole = hiddenRoleIds.has(user.roleId);
+                  const isHidden = Boolean(user.hidden) || hiddenByRole;
+                  return (
                   <tr key={user.id} className="hover:bg-[#F8F9FA]">
                     <td className="py-3.5 px-5">
-                      <p className="font-semibold text-[#111827]">{user.name}</p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="font-semibold text-[#111827]">{user.name}</p>
+                        {isHidden && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#F2F4F7] text-[#4B5563] border border-[#D0D5DD]">
+                            {hiddenByRole && !user.hidden ? 'Disembunyikan (Role)' : 'Disembunyikan'}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[12.5px] font-mono text-[#6B7280]">
                         {user.username || user.email}
                       </p>
@@ -203,6 +273,17 @@ export function PengaturanUserPage({
                     <td className="py-3.5 px-4 text-[#6B7280] tabular-nums">{user.lastActive}</td>
                     <td className="py-3.5 px-5 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        {user.hidden && (
+                          <button
+                            type="button"
+                            onClick={() => onSaveUser({ ...user, hidden: false }, false)}
+                            aria-label={`Tampilkan ${user.name} di daftar`}
+                            title="Tampilkan kembali di daftar user"
+                            className="p-1.5 rounded-md text-[#0F5132] hover:bg-[#EBF3EE] cursor-pointer"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEdit(user)}
@@ -222,7 +303,8 @@ export function PengaturanUserPage({
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -334,15 +416,39 @@ export function PengaturanUserPage({
                 </select>
               </div>
 
-              <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={active}
-                  onChange={(e) => setActive(e.target.checked)}
-                  className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0F5132]"
-                />
-                <span className="text-[13.5px] font-medium text-[#111827]">Akun aktif</span>
-              </label>
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={active}
+                    onChange={(e) => setActive(e.target.checked)}
+                    className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0F5132]"
+                  />
+                  <span className="text-[13.5px] font-medium text-[#111827]">Akun aktif</span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={hidden}
+                    onChange={(e) => setHidden(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-[#D0D5DD] accent-[#0F5132]"
+                  />
+                  <span>
+                    <span className="block text-[13.5px] font-medium text-[#111827]">
+                      Sembunyikan user dari daftar
+                    </span>
+                    <span className="block text-[12px] text-[#6B7280]">
+                      Akun tidak tampil di tabel daftar user, namun tetap dapat digunakan untuk masuk aplikasi.
+                    </span>
+                    {hiddenRoleIds.has(roleId) && (
+                      <span className="block text-[12px] font-medium text-[#0F5132] mt-0.5">
+                        Role yang dipilih juga mengaktifkan opsi sembunyikan user dari daftar.
+                      </span>
+                    )}
+                  </span>
+                </label>
+              </div>
 
               {formError && (
                 <p role="alert" className="text-[12.5px] font-medium text-[#BE123C]">

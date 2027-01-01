@@ -1,6 +1,7 @@
-import { FileSpreadsheet, Printer, X } from 'lucide-react';
+import { FileSpreadsheet, MessageCircle, Printer, X } from 'lucide-react';
 import type { EventRecord, GlobalSettings, Order } from '../types';
 import { formatOrderType, formatRupiah, formatShortDate } from '../utils/format';
+import { openWhatsAppShare } from '../utils/whatsappMessage';
 
 interface ReceiptModalProps {
   order: Order | null;
@@ -212,13 +213,14 @@ export function ReceiptModal({
           ) : (
             <div />
           )}
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[13px] font-medium text-[#374151] transition-colors cursor-pointer"
+              onClick={() => openWhatsAppShare(order, settings)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[13px] font-medium text-[#15803D] transition-colors cursor-pointer"
             >
-              Tutup
+              <MessageCircle className="w-4 h-4 text-[#16A34A]" />
+              <span>Kirim WhatsApp</span>
             </button>
             <button
               type="button"
@@ -227,6 +229,13 @@ export function ReceiptModal({
             >
               <Printer className="w-4 h-4" />
               <span>Cetak Struk</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[13px] font-medium text-[#374151] transition-colors cursor-pointer"
+            >
+              Tutup
             </button>
           </div>
         </div>

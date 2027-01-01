@@ -75,6 +75,12 @@ function sanitizeSettingsPayload(next: GlobalSettings): GlobalSettings {
     phone: clampText(next.phone, 40),
     email: clampText(next.email, 120),
     receiptFooter: clampText(next.receiptFooter, 250),
+    whatsappMessageFormat: clampText(
+      typeof next.whatsappMessageFormat === 'string'
+        ? next.whatsappMessageFormat
+        : INITIAL_SETTINGS.whatsappMessageFormat,
+      2000,
+    ),
     currency: 'IDR',
     taxPercent: Math.max(0, Math.min(100, Number(next.taxPercent) || 0)),
     serviceChargePercent: Math.max(0, Math.min(100, Number(next.serviceChargePercent) || 0)),
@@ -97,9 +103,15 @@ function sanitizeSettingsPayload(next: GlobalSettings): GlobalSettings {
     databaseProvider: clampText(next.databaseProvider, 60),
     databaseHost: clampText(next.databaseHost, 200),
     databaseName: clampText(next.databaseName, 120),
+    storageProvider:
+      next.storageProvider === 'filebrowser' ||
+      next.storageProvider === 'object_storage' ||
+      next.storageProvider === 'lokal'
+        ? next.storageProvider
+        : 'filebrowser',
     storageBucketName: clampText(next.storageBucketName, 120),
     storageBaseUrl: clampText(next.storageBaseUrl, 300),
-    storageMaxFileSizeMb: Math.max(1, Math.min(20, Number(next.storageMaxFileSizeMb) || 2)),
+    storageMaxFileSizeMb: Math.max(1, Math.min(20, Number(next.storageMaxFileSizeMb) || 5)),
     storageAllowedFormats:
       next.storageAllowedFormats?.length > 0
         ? next.storageAllowedFormats.slice(0, 4)
@@ -387,6 +399,7 @@ export function subscribeWorkspaceData(
       name: String(d.name || ''),
       description: String(d.description || ''),
       isSystem: typeof d.isSystem === 'boolean' ? d.isSystem : undefined,
+      hideUsersFromList: Boolean(d.hideUsersFromList),
       permissions: (d.permissions || {}) as RoleDefinition['permissions'],
     }),
     callbacks.onRoles,
@@ -405,6 +418,7 @@ export function subscribeWorkspaceData(
       roleId: String(d.roleId || ''),
       outlet: typeof d.outlet === 'string' && d.outlet ? d.outlet : undefined,
       active: Boolean(d.active),
+      hidden: Boolean(d.hidden),
       lastActive: String(d.lastActive || ''),
     }),
     callbacks.onUsers,
@@ -906,6 +920,7 @@ export async function saveRoleDoc(uid: string, role: RoleDefinition, isNew: bool
           name: clampText(role.name, 100),
           description: clampText(role.description, 300),
           isSystem: role.isSystem,
+          hideUsersFromList: Boolean(role.hideUsersFromList),
           permissions: filteredPermissions,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -915,6 +930,7 @@ export async function saveRoleDoc(uid: string, role: RoleDefinition, isNew: bool
       await updateDoc(doc(db, 'roles', role.id), {
         name: clampText(role.name, 100),
         description: clampText(role.description, 300),
+        hideUsersFromList: Boolean(role.hideUsersFromList),
         permissions: filteredPermissions,
         updatedAt: serverTimestamp(),
       });
@@ -971,6 +987,7 @@ export async function saveStaffUserDoc(uid: string, user: UserAccount, isNew: bo
     roleId: clampText(user.roleId, 128),
     outlet: user.outlet ? clampText(user.outlet, 120) : undefined,
     active: Boolean(user.active),
+    hidden: Boolean(user.hidden),
     lastActive: clampText(user.lastActive, 80),
   });
   try {

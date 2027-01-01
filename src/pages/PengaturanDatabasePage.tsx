@@ -7,6 +7,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  checkFileBrowserStatus,
+  type FileBrowserStatus,
+} from '../utils/filebrowserStorage';
 import type {
   AllowedImageFormat,
   BackupInterval,
@@ -91,12 +95,32 @@ export function PengaturanDatabasePage({
     summary: Array<{ label: string; count: number }>;
   } | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [fbStatus, setFbStatus] = useState<FileBrowserStatus | null>(null);
+  const [testingFb, setTestingFb] = useState(false);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  const handleTestFileBrowser = async () => {
+    setTestingFb(true);
+    try {
+      const result = await checkFileBrowserStatus(draft.storageBucketName || 'sajipos');
+      setFbStatus(result);
+    } catch (err) {
+      setFbStatus({
+        configured: false,
+        connected: false,
+        url: draft.storageBaseUrl || 'https://browser.septianari.my.id',
+        baseFolder: `/${(draft.storageBucketName || 'sajipos').replace(/^\/+/, '')}`,
+        message: err instanceof Error ? err.message : 'Gagal memeriksa koneksi FileBrowser.',
+      });
+    } finally {
+      setTestingFb(false);
+    }
+  };
 
   const update = <K extends keyof GlobalSettings>(key: K, value: GlobalSettings[K]) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
@@ -497,9 +521,14 @@ export function PengaturanDatabasePage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {(
               [
+                {
+                  value: 'filebrowser' as StorageProvider,
+                  title: 'FileBrowser (Eksternal)',
+                  desc: 'Simpan logo dan foto menu ke server FileBrowser (browser.septianari.my.id).',
+                },
                 {
                   value: 'lokal' as StorageProvider,
                   title: 'Penyimpanan Lokal',
@@ -527,7 +556,17 @@ export function PengaturanDatabasePage({
                     name="storageProvider"
                     value={option.value}
                     checked={selected}
-                    onChange={() => update('storageProvider', option.value)}
+                    onChange={() => {
+                      update('storageProvider', option.value);
+                      if (option.value === 'filebrowser') {
+                        if (!draft.storageBaseUrl.trim()) {
+                          update('storageBaseUrl', 'https://browser.septianari.my.id');
+                        }
+                        if (!draft.storageBucketName.trim()) {
+                          update('storageBucketName', 'sajipos');
+                        }
+                      }
+                    }}
                     className="mt-1 w-4 h-4 accent-[#0F5132]"
                   />
                   <span>
@@ -542,6 +581,74 @@ export function PengaturanDatabasePage({
               );
             })}
           </div>
+
+          {draft.storageProvider === 'filebrowser' && (
+            <div className="space-y-4 pt-3 border-t border-[#F2F4F7]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="st-fb-url"
+                    className="block text-[13px] font-medium text-[#374151] mb-1.5"
+                  >
+                    URL FileBrowser
+                  </label>
+                  <input
+                    id="st-fb-url"
+                    type="url"
+                    placeholder="https://browser.septianari.my.id"
+                    value={draft.storageBaseUrl || 'https://browser.septianari.my.id'}
+                    onChange={(e) => update('storageBaseUrl', e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] font-mono text-[13.5px] focus:border-[#0F5132] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="st-fb-folder"
+                    className="block text-[13px] font-medium text-[#374151] mb-1.5"
+                  >
+                    Folder Dasar di FileBrowser
+                  </label>
+                  <input
+                    id="st-fb-folder"
+                    type="text"
+                    placeholder="sajipos"
+                    value={draft.storageBucketName}
+                    onChange={(e) => update('storageBucketName', e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] font-mono text-[13.5px] focus:border-[#0F5132] focus:outline-none"
+                  />
+                  <p className="text-[11.5px] text-[#6B7280] mt-1">
+                    Subfolder otomatis: <span className="font-mono">/logo</span>,{' '}
+                    <span className="font-mono">/menu</span>, <span className="font-mono">/paket</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-[#F8F9FA] border border-[#E4E7EC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-[13px] font-medium text-[#111827]">
+                    {fbStatus
+                      ? fbStatus.connected
+                        ? 'Koneksi FileBrowser Aktif'
+                        : 'Koneksi FileBrowser Belum Terhubung'
+                      : 'Koneksi Server FileBrowser (browser.septianari.my.id)'}
+                  </p>
+                  <p className="text-[12px] text-[#6B7280] leading-relaxed">
+                    {fbStatus
+                      ? fbStatus.message
+                      : 'Username dan password FileBrowser dikonfigurasi di Secrets server (FILEBROWSER_USERNAME & FILEBROWSER_PASSWORD).'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={testingFb}
+                  onClick={() => void handleTestFileBrowser()}
+                  className="px-3.5 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-60 text-[12.5px] font-medium text-[#111827] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {testingFb ? 'Memeriksa...' : 'Uji Koneksi FileBrowser'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {draft.storageProvider === 'object_storage' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#F2F4F7]">
@@ -678,7 +785,9 @@ export function PengaturanDatabasePage({
             <div className="p-4">
               <p className="text-[12px] text-[#6B7280]">Penyimpanan File</p>
               <p className="text-[13.5px] font-semibold text-[#111827] mt-1">
-                {settings.storageProvider === 'object_storage'
+                {settings.storageProvider === 'filebrowser'
+                  ? 'FileBrowser'
+                  : settings.storageProvider === 'object_storage'
                   ? 'Object Storage'
                   : 'Lokal Browser'}
               </p>

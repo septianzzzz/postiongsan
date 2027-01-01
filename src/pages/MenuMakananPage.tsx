@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
-import { Plus, Search, Settings2, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { FolderOpen, Plus, Search, Settings2, Trash2, Upload, X } from 'lucide-react';
 import type { Category, GlobalSettings, MenuItem, RouteKey } from '../types';
 import { formatRupiah } from '../utils/format';
 import { MenuImage } from '../components/MenuImage';
+import { FileBrowserPickerModal } from '../components/FileBrowserPickerModal';
+import { uploadImageToFileBrowser } from '../utils/filebrowserStorage';
 
 interface MenuMakananPageProps {
   categories: Category[];
@@ -50,6 +52,27 @@ export function MenuMakananPage({
   const [imageUrl, setImageUrl] = useState('');
   const [available, setAvailable] = useState(true);
   const [formError, setFormError] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [fbPickerOpen, setFbPickerOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFormError('');
+    setUploadingImage(true);
+    try {
+      const uploaded = await uploadImageToFileBrowser(file, 'menu', settings);
+      setImageUrl(uploaded.url);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Gagal mengunggah foto menu ke FileBrowser.',
+      );
+    } finally {
+      setUploadingImage(false);
+    }
+  };
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -107,8 +130,12 @@ export function MenuMakananPage({
       return;
     }
     const trimmedUrl = imageUrl.trim();
-    if (trimmedUrl && !/^https?:\/\/.+/i.test(trimmedUrl)) {
-      setFormError('URL foto menu harus diawali dengan http:// atau https://.');
+    if (
+      trimmedUrl &&
+      !/^https?:\/\/.+/i.test(trimmedUrl) &&
+      !trimmedUrl.startsWith('/api/storage/file?')
+    ) {
+      setFormError('URL foto menu harus diawali http://, https://, atau hasil unggahan FileBrowser.');
       return;
     }
     setFormError('');
@@ -515,16 +542,69 @@ export function MenuMakananPage({
                 />
               </div>
 
-              <div>
-                <label htmlFor="mm-img" className="block text-[13px] font-medium text-[#374151] mb-1">
-                  URL Foto Menu (Opsional)
+              <div className="space-y-2">
+                <label htmlFor="mm-img" className="block text-[13px] font-medium text-[#374151]">
+                  Foto Menu (FileBrowser / URL)
                 </label>
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  {imageUrl.trim() && (
+                    <div className="w-20 h-14 rounded-lg border border-[#E4E7EC] bg-[#F8F9FA] overflow-hidden shrink-0">
+                      <MenuImage
+                        src={imageUrl.trim()}
+                        alt={name || 'Pratinjau foto menu'}
+                        categoryLabel={categoryMap[categoryId] || 'Menu'}
+                        className="w-full h-full"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      onChange={(e) => void handlePhotoFileChange(e)}
+                      className="sr-only"
+                      aria-label="Upload foto menu ke FileBrowser"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingImage}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-60 text-[12.5px] font-medium text-[#111827] cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingImage ? 'Mengunggah...' : 'Upload ke FileBrowser'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFbPickerOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] text-[12.5px] font-medium text-[#374151] cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Pilih dari FileBrowser</span>
+                    </button>
+                    {imageUrl.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setImageUrl('')}
+                        aria-label="Hapus foto menu"
+                        className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <input
                   id="mm-img"
                   type="url"
                   value={imageUrl}
                   onChange={(e) => setImageUrl(e.target.value)}
-                  placeholder="https://..."
+                  placeholder="https://browser.septianari.my.id/..."
                   className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[13.5px] bg-white placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
                 />
               </div>
@@ -559,6 +639,17 @@ export function MenuMakananPage({
           </form>
         </div>
       )}
+      <FileBrowserPickerModal
+        open={fbPickerOpen}
+        folder="menu"
+        baseFolder={settings.storageBucketName || 'sajipos'}
+        title="Pilih Foto Menu dari FileBrowser"
+        onClose={() => setFbPickerOpen(false)}
+        onSelect={(url) => {
+          setFormError('');
+          setImageUrl(url);
+        }}
+      />
     </div>
   );
 }

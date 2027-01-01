@@ -4,6 +4,7 @@ import type { EventRecord, GlobalSettings, Order } from '../types';
 import { formatRupiah, formatShortDate } from '../utils/format';
 import { downloadInvoicePdf } from '../utils/invoicePdf';
 import { getOrderInvoiceSlug, getPublicInvoiceUrl } from '../utils/invoiceSlug';
+import { openWhatsAppShare } from '../utils/whatsappMessage';
 import { InvoiceDocument, formatInvoiceNumber } from './InvoiceDocument';
 
 export { formatInvoiceNumber };
@@ -63,24 +64,7 @@ export function InvoiceModal({
   };
 
   const handleWhatsAppShare = () => {
-    const message = `Halo *${order.customerName || 'Pelanggan'}*, berikut link pratinjau invoice Anda dari *${settings.businessName}*:
-
-📄 *Invoice*: ${invoiceNo}
-📅 *Tanggal*: ${formatShortDate(order.date)} ${order.time}
-💰 *Total*: ${formatRupiah(order.total)}
-Status: *${isPaid ? 'Lunas' : order.status}*
-
-🔗 Akses Invoice Publik:
-${publicUrl}
-
-${settings.invoiceBankAccount ? `💳 Transfer ke: ${settings.invoiceBankName} - *${settings.invoiceBankAccount}* (a.n. ${settings.invoiceBankHolder})\n\n` : ''}_Terima kasih telah memesan di ${settings.businessName}!_`;
-
-    const cleanPhone = (order.customerPhone || '').replace(/[^0-9]/g, '');
-    const waUrl = cleanPhone
-      ? `https://wa.me/${cleanPhone.startsWith('0') ? `62${cleanPhone.slice(1)}` : cleanPhone}?text=${encodeURIComponent(message)}`
-      : `https://wa.me/?text=${encodeURIComponent(message)}`;
-
-    window.open(waUrl, '_blank');
+    openWhatsAppShare(order, settings);
   };
 
   return (
