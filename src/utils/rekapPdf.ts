@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { EventRecord, GlobalSettings, Order } from '../types';
 import { formatDateIndo, formatOrderType, formatRupiah, formatShortDate } from './format';
+import { formatEventDateRange } from './eventStatus';
 
 function fmtRp(amount: number): string {
   return formatRupiah(amount).replace(/\u00a0/g, ' ');
@@ -360,7 +361,7 @@ export function downloadRekapEventDetailPdf({
   doc.setFontSize(8.5);
   doc.setTextColor(107, 114, 128);
   doc.text(
-    `Tanggal: ${formatShortDate(event.date)}  ·  Lokasi: ${event.location}  ·  Penyelenggara: ${event.organizer}`,
+    `Tanggal: ${formatEventDateRange(event.date, event.endDate)}  ·  Lokasi: ${event.location}  ·  Penyelenggara: ${event.organizer}`,
     margin,
     cursorY + 15,
   );
@@ -834,5 +835,209 @@ export function downloadRekapPaketPdf({
 
   doc.save(`${filenameSlug || 'rekap-paket'}.pdf`);
 }
+
+// ==========================================
+// 6. AKUMULASI BAHAN PDF
+// ==========================================
+export interface AkumulasiBahanPdfRow {
+  name: string;
+  category: string;
+  totalQtyText: string;
+  currentStockText: string;
+  stockDiffText: string;
+  isShortage: boolean;
+  orderCount: number;
+  menuBreakdownText: string;
+}
+
+export interface AkumulasiBahanPdfParams {
+  rows: AkumulasiBahanPdfRow[];
+  orderCount: number;
+  shortageCount: number;
+  periodLabel: string;
+  statusLabel: string;
+  categoryLabel?: string;
+  filenameSlug?: string;
+  settings?: GlobalSettings;
+  businessName?: string;
+}
+
+export function downloadAkumulasiBahanPdf({
+  rows,
+  orderCount,
+  shortageCount,
+  periodLabel,
+  statusLabel,
+  categoryLabel,
+  filenameSlug,
+  settings,
+  businessName,
+}: AkumulasiBahanPdfParams): void {
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 14;
+  const titleName = businessName || settings?.businessName || 'SajiPOS';
+
+  let cursorY = margin;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(15, 81, 50);
+  doc.text(titleName, margin, cursorY + 4);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(17, 24, 39);
+  doc.text('LAPORAN AKUMULASI KEBUTUHAN BAHAN', margin, cursorY + 10);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(107, 114, 128);
+  const filterInfo = [
+    `Periode: ${periodLabel}`,
+    `Status: ${statusLabel}`,
+    categoryLabel && categoryLabel !== 'all' ? `Kategori: ${categoryLabel}` : '',
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
+  doc.text(filterInfo, margin, cursorY + 15);
+  doc.text(
+    `Dicetak: ${formatShortDate(new Date().toISOString().split('T')[0])}`,
+    pageWidth - margin,
+    cursorY + 15,
+    { align: 'right' },
+  );
+
+  cursorY += 19;
+  doc.setDrawColor(228, 231, 236);
+  doc.setLineWidth(0.3);
+  doc.line(margin, cursorY, pageWidth - margin, cursorY);
+  cursorY += 5;
+
+  // 3 KPI Summary Cards
+  const cardWidth = (pageWidth - margin * 2 - 6) / 3;
+  const cardHeight = 16;
+  const cards = [
+    { label: 'Transaksi Dihitung', value: String(orderCount), sub: 'Sesuai filter pesanan' },
+    { label: 'Jenis Bahan Terpakai', value: String(rows.length), sub: 'Dari komposisi menu & paket' },
+    {
+      label: 'Bahan Kurang dari Stok',
+      value: String(shortageCount),
+      sub: shortageCount > 0 ? 'Perlu pengadaan ulang' : 'Semua stok mencukupi',
+    },
+  ];
+
+  cards.forEach((card, idx) => {
+    const x = margin + idx * (cardWidth + 3);
+    doc.setFillColor(248, 249, 250);
+    doc.setDrawColor(228, 231, 236);
+    doc.roundedRect(x, cursorY, cardWidth, cardHeight, 1.5, 1.5, 'FD');
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(107, 114, 128);
+    doc.text(card.label, x + 3, cursorY + 4.2);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    if (idx === 2 && shortageCount > 0) {
+      doc.setTextColor(190, 18, 60);
+    } else if (idx === 1) {
+      doc.setTextColor(15, 81, 50);
+    } else {
+      doc.setTextColor(17, 24, 39);
+    }
+    doc.text(card.value, x + 3, cursorY + 9.6);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(156, 163, 175);
+    doc.text(card.sub, x + 3, cursorY + 13.6);
+  });
+
+  cursorY += cardHeight + 6;
+
+  const tableRows = rows.map((r, idx) => [
+    String(idx + 1),
+    r.name,
+    r.category,
+    r.totalQtyText,
+    r.currentStockText,
+    r.stockDiffText,
+    String(r.orderCount),
+    r.menuBreakdownText || '-',
+  ]);
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: margin, right: margin },
+    head: [
+      ['No', 'Nama Bahan', 'Kategori', 'Total Kebutuhan', 'Stok Saat Ini', 'Selisih Stok', 'Pesanan', 'Rincian Menu'],
+    ],
+    body: tableRows,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8,
+      cellPadding: { top: 2.5, right: 3, bottom: 2.5, left: 3 },
+      textColor: [17, 24, 39],
+      lineColor: [228, 231, 236],
+      lineWidth: 0.2,
+    },
+    headStyles: {
+      fillColor: [15, 81, 50],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8,
+    },
+    alternateRowStyles: {
+      fillColor: [249, 250, 251],
+    },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 42, fontStyle: 'bold' },
+      2: { cellWidth: 28 },
+      3: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
+      4: { cellWidth: 26, halign: 'right' },
+      5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      6: { cellWidth: 18, halign: 'center' },
+      7: { cellWidth: 'auto' },
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.column.index === 5) {
+        const row = rows[data.row.index];
+        if (row?.isShortage) {
+          data.cell.styles.textColor = [190, 18, 60];
+        } else if (row?.stockDiffText && row.stockDiffText !== '-') {
+          data.cell.styles.textColor = [21, 128, 61];
+        }
+      }
+    },
+  });
+
+  const lastTable = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
+  cursorY = (lastTable?.finalY ?? cursorY + 20) + 6;
+  if (cursorY > pageHeight - 16) {
+    doc.addPage();
+    cursorY = margin;
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(107, 114, 128);
+  doc.text(
+    `Total: ${rows.length} jenis bahan dari ${orderCount} transaksi pesanan (${shortageCount} bahan kurang dari stok saat ini).`,
+    margin,
+    cursorY,
+  );
+
+  doc.save(`${filenameSlug || 'akumulasi-bahan'}.pdf`);
+}
+
 
 

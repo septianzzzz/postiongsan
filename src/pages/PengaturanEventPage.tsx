@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { EventRecord, EventStatus, GlobalSettings, Order, RouteKey } from '../types';
-import { formatShortDate, getTodayIso } from '../utils/format';
+import { getTodayIso } from '../utils/format';
+import { computeEventStatus, formatEventDateRange, getEventStatusHint } from '../utils/eventStatus';
 import { SYSTEM_CODE_PREFIXES } from '../utils/codeGenerator';
 
 interface PengaturanEventPageProps {
@@ -13,8 +14,6 @@ interface PengaturanEventPageProps {
   onDeleteEvent: (eventId: string) => void;
   onNavigate: (route: RouteKey) => void;
 }
-
-const EVENT_STATUS_OPTIONS: EventStatus[] = ['Terjadwal', 'Berlangsung', 'Selesai'];
 
 const STATUS_TEXT_CLASS: Record<EventStatus, string> = {
   Berlangsung: 'text-[#0F5132] font-medium',
@@ -38,10 +37,10 @@ export function PengaturanEventPage({
   const [editing, setEditing] = useState<EventRecord | null>(null);
   const [name, setName] = useState('');
   const [date, setDate] = useState(getTodayIso());
+  const [endDate, setEndDate] = useState(getTodayIso());
   const [location, setLocation] = useState('');
   const [organizer, setOrganizer] = useState('');
   const [targetOrders, setTargetOrders] = useState(String(settings.defaultEventTargetOrders));
-  const [status, setStatus] = useState<EventStatus>(settings.defaultEventStatus);
   const [description, setDescription] = useState('');
   const [formError, setFormError] = useState('');
 
@@ -63,13 +62,14 @@ export function PengaturanEventPage({
   };
 
   const openCreate = () => {
+    const today = getTodayIso();
     setEditing(null);
     setName('');
-    setDate(getTodayIso());
+    setDate(today);
+    setEndDate(today);
     setLocation('');
     setOrganizer('');
     setTargetOrders(String(settings.defaultEventTargetOrders));
-    setStatus(settings.defaultEventStatus);
     setDescription('');
     setFormError('');
     setModalOpen(true);
@@ -79,10 +79,10 @@ export function PengaturanEventPage({
     setEditing(evt);
     setName(evt.name);
     setDate(evt.date);
+    setEndDate(evt.endDate && evt.endDate >= evt.date ? evt.endDate : evt.date);
     setLocation(evt.location);
     setOrganizer(evt.organizer);
     setTargetOrders(String(evt.targetOrders));
-    setStatus(evt.status);
     setDescription(evt.description);
     setFormError('');
     setModalOpen(true);
@@ -98,15 +98,22 @@ export function PengaturanEventPage({
       setFormError('Lokasi event wajib diisi sesuai pengaturan event.');
       return;
     }
+    const startDate = date || getTodayIso();
+    const finalEndDate = endDate || startDate;
+    if (finalEndDate < startDate) {
+      setFormError('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+      return;
+    }
     setFormError('');
     const saved: EventRecord = {
       id: editing ? editing.id : `evt-${Date.now()}`,
       name: name.trim(),
-      date: date || getTodayIso(),
+      date: startDate,
+      endDate: finalEndDate,
       location: location.trim() || 'Lokasi belum ditentukan',
       organizer: organizer.trim() || 'Internal',
       targetOrders: Math.max(1, Number(targetOrders) || settings.defaultEventTargetOrders),
-      status,
+      status: computeEventStatus(startDate, finalEndDate),
       description: description.trim(),
     };
     onSaveEvent(saved, !editing);
@@ -166,20 +173,19 @@ export function PengaturanEventPage({
           </div>
           <div>
             <label htmlFor="pe-status" className="block text-[13px] font-medium text-[#374151] mb-1.5">
-              Status Awal Event Baru
+              Status Event <span className="text-[11px] font-normal text-[#6B7280]">(Otomatis)</span>
             </label>
-            <select
+            <input
               id="pe-status"
-              value={draft.defaultEventStatus}
-              onChange={(e) => update('defaultEventStatus', e.target.value as EventStatus)}
-              className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[14px] bg-white focus:border-[#0F5132] focus:outline-none cursor-pointer"
-            >
-              {EVENT_STATUS_OPTIONS.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
+              type="text"
+              value="Otomatis sesuai tanggal"
+              readOnly
+              aria-readonly="true"
+              className="w-full h-10 px-3 rounded-lg border border-[#E4E7EC] bg-[#F8F9FA] text-[#6B7280] text-[13.5px] cursor-not-allowed focus:outline-none"
+            />
+            <p className="text-[11.5px] text-[#6B7280] mt-1">
+              Terjadwal sebelum tanggal event, Berlangsung saat tanggal event, dan Selesai setelah lewat.
+            </p>
           </div>
         </div>
 
@@ -289,7 +295,7 @@ export function PengaturanEventPage({
                         <p className="text-[12px] text-[#6B7280]">{evt.organizer}</p>
                       </td>
                       <td className="py-3.5 px-4 tabular-nums text-[#4B5563] whitespace-nowrap">
-                        {formatShortDate(evt.date)}
+                        {formatEventDateRange(evt.date, evt.endDate)}
                       </td>
                       <td className="py-3.5 px-4 text-[#4B5563] max-w-[200px] truncate">
                         {evt.location}
@@ -300,7 +306,10 @@ export function PengaturanEventPage({
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#111827]">
                         {linked}
                       </td>
-                      <td className={`py-3.5 px-4 ${STATUS_TEXT_CLASS[evt.status]}`}>
+                      <td
+                        className={`py-3.5 px-4 ${STATUS_TEXT_CLASS[evt.status]}`}
+                        title={getEventStatusHint(evt.date, evt.endDate)}
+                      >
                         {evt.status}
                       </td>
                       <td className="py-3.5 px-5 text-right">
@@ -387,19 +396,40 @@ export function PengaturanEventPage({
                   className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[14px] focus:border-[#0F5132] focus:outline-none"
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="pe-evt-date" className="block text-[13px] font-medium text-[#374151] mb-1">
-                    Tanggal
+                    Tanggal Mulai
                   </label>
                   <input
                     id="pe-evt-date"
                     type="date"
                     value={date}
-                    onChange={(e) => setDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setDate(nextStart);
+                      if (nextStart && (!endDate || endDate < nextStart)) {
+                        setEndDate(nextStart);
+                      }
+                    }}
                     className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[13.5px] tabular-nums focus:border-[#0F5132] focus:outline-none"
                   />
                 </div>
+                <div>
+                  <label htmlFor="pe-evt-end-date" className="block text-[13px] font-medium text-[#374151] mb-1">
+                    Tanggal Selesai
+                  </label>
+                  <input
+                    id="pe-evt-end-date"
+                    type="date"
+                    min={date || undefined}
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[13.5px] tabular-nums focus:border-[#0F5132] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="pe-evt-target" className="block text-[13px] font-medium text-[#374151] mb-1">
                     Target
@@ -415,22 +445,20 @@ export function PengaturanEventPage({
                 </div>
                 <div>
                   <label htmlFor="pe-evt-status" className="block text-[13px] font-medium text-[#374151] mb-1">
-                    Status
+                    Status <span className="text-[11px] font-normal text-[#6B7280]">(Otomatis)</span>
                   </label>
-                  <select
+                  <div
                     id="pe-evt-status"
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as EventStatus)}
-                    className="w-full h-10 px-2.5 rounded-lg border border-[#D0D5DD] text-[13.5px] bg-white focus:border-[#0F5132] focus:outline-none cursor-pointer"
+                    aria-readonly="true"
+                    className={`w-full h-10 px-2.5 rounded-lg border border-[#E4E7EC] bg-[#F8F9FA] flex items-center text-[13.5px] ${STATUS_TEXT_CLASS[computeEventStatus(date || getTodayIso(), endDate || date || getTodayIso())]}`}
                   >
-                    {EVENT_STATUS_OPTIONS.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
+                    {computeEventStatus(date || getTodayIso(), endDate || date || getTodayIso())}
+                  </div>
                 </div>
               </div>
+              <p className="text-[12px] text-[#6B7280] -mt-2">
+                {getEventStatusHint(date || getTodayIso(), endDate || date || getTodayIso())}
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="pe-evt-loc" className="block text-[13px] font-medium text-[#374151] mb-1">

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Database,
   Download,
+  Eye,
+  EyeOff,
   HardDrive,
   Trash2,
   Upload,
@@ -11,6 +13,9 @@ import {
   checkFileBrowserStatus,
   type FileBrowserStatus,
 } from '../utils/filebrowserStorage';
+import { hashPassword } from '../utils/auth';
+import { isPosTransaction } from '../utils/orderFilters';
+import type { DeleteDataKey } from '../lib/firestoreRepo';
 import type {
   AllowedImageFormat,
   BackupInterval,
@@ -56,8 +61,26 @@ interface PengaturanDatabasePageProps {
   onDisconnectGoogle?: () => void;
   onSaveSettings: (next: GlobalSettings) => void;
   onImportData: (payload: Partial<AppDataSnapshot>) => void;
+  onDeleteSelectedData?: (keys: DeleteDataKey[], authorizedByName: string) => Promise<{ totalDeleted: number }>;
   onResetDefault: () => void;
 }
+
+const DELETE_DATA_OPTIONS: Array<{
+  key: DeleteDataKey;
+  label: string;
+  hint: string;
+}> = [
+  { key: 'rekap-harian', label: 'Rekap Harian', hint: 'Seluruh transaksi pesanan' },
+  { key: 'rekap-event', label: 'Rekap Event', hint: 'Data event & pesanan event' },
+  { key: 'rekap-pesanan', label: 'Rekap Pesanan', hint: 'Transaksi input pesanan' },
+  { key: 'rekap-menu', label: 'Rekap Menu Makanan', hint: 'Pesanan berisi menu makanan' },
+  { key: 'rekap-paket', label: 'Rekap Paket', hint: 'Pesanan berisi paket' },
+  { key: 'paket', label: 'Paket', hint: 'Master daftar paket' },
+  { key: 'menu-makanan', label: 'Menu Makanan', hint: 'Master daftar menu' },
+  { key: 'pelanggan', label: 'Pelanggan', hint: 'Data pelanggan' },
+  { key: 'lain-bahan', label: 'Bahan', hint: 'Data stok bahan baku' },
+  { key: 'lain-perlengkapan', label: 'List Kebutuhan Perlengkapan', hint: 'Daftar perlengkapan' },
+];
 
 const IMAGE_FORMATS: AllowedImageFormat[] = ['PNG', 'JPG', 'WEBP', 'SVG'];
 const DATABASE_PROVIDERS = [
@@ -91,6 +114,7 @@ export function PengaturanDatabasePage({
   onDisconnectGoogle,
   onSaveSettings,
   onImportData,
+  onDeleteSelectedData,
   onResetDefault,
 }: PengaturanDatabasePageProps) {
   const [draft, setDraft] = useState<GlobalSettings>(settings);
@@ -101,10 +125,153 @@ export function PengaturanDatabasePage({
     summary: Array<{ label: string; count: number }>;
   } | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [selectiveDeleteOpen, setSelectiveDeleteOpen] = useState(false);
+  const [selectedDeleteKeys, setSelectedDeleteKeys] = useState<DeleteDataKey[]>([]);
+  const [deleteUsername, setDeleteUsername] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [deletingSelected, setDeletingSelected] = useState(false);
   const [fbStatus, setFbStatus] = useState<FileBrowserStatus | null>(null);
   const [testingFb, setTestingFb] = useState(false);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const deleteCounts = useMemo<Record<DeleteDataKey, number>>(() => {
+    const orders = dataSnapshot.orders || [];
+    return {
+      'rekap-harian': orders.length,
+      'rekap-event':
+        (dataSnapshot.events?.length || 0) + orders.filter((o) => Boolean(o.eventId)).length,
+      'rekap-pesanan': orders.filter((o) => !isPosTransaction(o, settings)).length,
+      'rekap-menu': orders.filter((o) =>
+        o.items.some((it) => it.itemType !== 'paket' && !it.packageId),
+      ).length,
+      'rekap-paket': orders.filter((o) =>
+        o.items.some((it) => it.itemType === 'paket' || Boolean(it.packageId)),
+      ).length,
+      paket: dataSnapshot.packages?.length || 0,
+      'menu-makanan': dataSnapshot.menuItems?.length || 0,
+      pelanggan: dataSnapshot.customers?.length || 0,
+      'lain-bahan': dataSnapshot.ingredients?.length || 0,
+      'lain-perlengkapan': dataSnapshot.equipmentNeeds?.length || 0,
+    };
+  }, [dataSnapshot, settings]);
+
+  const openSelectiveDeleteModal = () => {
+    setSelectedDeleteKeys([]);
+    setDeleteUsername('');
+    setDeletePassword('');
+    setShowDeletePassword(false);
+    setDeleteError('');
+    setSelectiveDeleteOpen(true);
+  };
+
+  const closeSelectiveDeleteModal = () => {
+    if (deletingSelected) return;
+    setSelectiveDeleteOpen(false);
+    setDeletePassword('');
+    setDeleteError('');
+  };
+
+  const toggleDeleteKey = (key: DeleteDataKey) => {
+    setDeleteError('');
+    setSelectedDeleteKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  };
+
+  const toggleAllDeleteKeys = () => {
+    setDeleteError('');
+    if (selectedDeleteKeys.length === DELETE_DATA_OPTIONS.length) {
+      setSelectedDeleteKeys([]);
+    } else {
+      setSelectedDeleteKeys(DELETE_DATA_OPTIONS.map((opt) => opt.key));
+    }
+  };
+
+  const handleConfirmSelectiveDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onDeleteSelectedData) {
+      setDeleteError('Fitur hapus data belum terhubung.');
+      return;
+    }
+    if (selectedDeleteKeys.length === 0) {
+      setDeleteError('Pilih minimal satu data yang akan dihapus.');
+      return;
+    }
+    const cleanUsername = deleteUsername.trim().toLowerCase();
+    if (!cleanUsername || !deletePassword) {
+      setDeleteError('Mohon masukkan username dan password akun yang berwenang.');
+      return;
+    }
+
+    setDeletingSelected(true);
+    setDeleteError('');
+    try {
+      const targetUser = dataSnapshot.users.find(
+        (u) => (u.username || u.email || '').trim().toLowerCase() === cleanUsername,
+      );
+      if (!targetUser) {
+        setDeleteError('Username tidak ditemukan pada data user.');
+        return;
+      }
+      if (!targetUser.active) {
+        setDeleteError('Akun user tersebut sedang nonaktif.');
+        return;
+      }
+      if (!targetUser.passwordHash) {
+        setDeleteError('Akun ini belum memiliki password. Atur password di menu Pengaturan > User.');
+        return;
+      }
+      const inputHash = await hashPassword(deletePassword);
+      if (inputHash !== targetUser.passwordHash) {
+        setDeleteError('Password tidak sesuai.');
+        return;
+      }
+
+      if (dataSnapshot.roles.length === 0) {
+        setDeleteError('Belum ada role yang dikonfigurasi pada Modul Role User.');
+        return;
+      }
+      const targetRole = dataSnapshot.roles.find((r) => r.id === targetUser.roleId);
+      if (!targetRole) {
+        setDeleteError('Role untuk akun tersebut tidak ditemukan di Modul Role User.');
+        return;
+      }
+      if (!targetRole.permissions['pengaturan-database']?.delete) {
+        setDeleteError(
+          `Level user "${targetRole.name}" tidak diizinkan menghapus data pada modul Database & Storage di Modul Role User.`,
+        );
+        return;
+      }
+
+      const deniedLabels = DELETE_DATA_OPTIONS.filter((opt) => {
+        if (!selectedDeleteKeys.includes(opt.key)) return false;
+        const modPerm = targetRole.permissions[opt.key];
+        return modPerm !== undefined && !modPerm.delete;
+      }).map((opt) => opt.label);
+
+      if (deniedLabels.length > 0) {
+        setDeleteError(
+          `Level user "${targetRole.name}" tidak memiliki izin Hapus untuk: ${deniedLabels.join(', ')}.`,
+        );
+        return;
+      }
+
+      await onDeleteSelectedData(selectedDeleteKeys, targetUser.name || targetUser.username);
+      setSelectiveDeleteOpen(false);
+      setSelectedDeleteKeys([]);
+      setDeleteUsername('');
+      setDeletePassword('');
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : 'Gagal menghapus data terpilih. Silakan coba lagi.',
+      );
+    } finally {
+      setDeletingSelected(false);
+    }
+  };
 
   useEffect(() => {
     setDraft(settings);
@@ -880,8 +1047,16 @@ export function PengaturanDatabasePage({
             </button>
             <button
               type="button"
-              onClick={() => setConfirmClearOpen(true)}
+              onClick={openSelectiveDeleteModal}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#FECDD3] bg-white hover:bg-[#FFF1F2] text-[13.5px] font-medium text-[#BE123C] transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Hapus Data</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#BE123C] hover:bg-[#9F1239] text-white text-[13.5px] font-medium transition-colors cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
               <span>Kosongkan Semua Data</span>
@@ -1015,6 +1190,197 @@ export function PengaturanDatabasePage({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* Modal Hapus Data Terpilih dengan Verifikasi Akun */}
+      {selectiveDeleteOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#111827]/40"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="selective-delete-title"
+          onClick={closeSelectiveDeleteModal}
+        >
+          <form
+            onSubmit={(e) => void handleConfirmSelectiveDelete(e)}
+            noValidate
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-[#E4E7EC] rounded-xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-lg"
+          >
+            <div className="px-5 py-4 border-b border-[#E4E7EC] flex items-center justify-between gap-3 shrink-0">
+              <h3
+                id="selective-delete-title"
+                className="font-display text-[16px] font-semibold text-[#111827]"
+              >
+                Hapus Data
+              </h3>
+              <button
+                type="button"
+                onClick={closeSelectiveDeleteModal}
+                disabled={deletingSelected}
+                aria-label="Tutup dialog"
+                className="p-1 rounded-md text-[#6B7280] hover:bg-[#F2F4F7] disabled:opacity-50 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              <p className="text-[13px] text-[#4B5563] leading-relaxed">
+                Centang data yang ingin dihapus secara permanen dari database. Data yang sudah
+                dihapus tidak dapat dikembalikan kecuali dari file backup JSON.
+              </p>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[13px] font-semibold text-[#111827]">
+                    Pilih Data ({selectedDeleteKeys.length}/{DELETE_DATA_OPTIONS.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={toggleAllDeleteKeys}
+                    className="text-[12.5px] font-medium text-[#0F5132] hover:underline cursor-pointer"
+                  >
+                    {selectedDeleteKeys.length === DELETE_DATA_OPTIONS.length
+                      ? 'Batal Pilih Semua'
+                      : 'Pilih Semua'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {DELETE_DATA_OPTIONS.map((opt) => {
+                    const checked = selectedDeleteKeys.includes(opt.key);
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`flex items-start gap-2.5 p-3 rounded-lg border transition-colors cursor-pointer select-none ${
+                          checked
+                            ? 'border-[#FECDD3] bg-[#FFF1F2]/70'
+                            : 'border-[#E4E7EC] bg-white hover:bg-[#F8F9FA]'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleDeleteKey(opt.key)}
+                          className="mt-0.5 w-4 h-4 rounded border-[#D0D5DD] accent-[#BE123C] shrink-0"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-medium text-[#111827] leading-snug">
+                              {opt.label}
+                            </span>
+                            <span className="text-[11.5px] font-mono tabular-nums text-[#6B7280] shrink-0">
+                              {deleteCounts[opt.key]}
+                            </span>
+                          </span>
+                          <span className="block text-[11.5px] text-[#6B7280] mt-0.5">
+                            {opt.hint}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-[#E4E7EC] space-y-3">
+                <div>
+                  <p className="text-[13px] font-semibold text-[#111827]">
+                    Verifikasi Akun yang Berwenang
+                  </p>
+                  <p className="text-[12px] text-[#6B7280] mt-0.5">
+                    Masukkan username dan password akun dengan izin <strong>Hapus</strong> di{' '}
+                    <strong>Modul Role User</strong> (Database &amp; Storage serta data yang dipilih).
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="del-auth-username"
+                      className="block text-[12.5px] font-medium text-[#374151] mb-1"
+                    >
+                      Username <span className="text-[#BE123C]">*</span>
+                    </label>
+                    <input
+                      id="del-auth-username"
+                      type="text"
+                      autoComplete="off"
+                      value={deleteUsername}
+                      onChange={(e) => {
+                        setDeleteUsername(e.target.value);
+                        if (deleteError) setDeleteError('');
+                      }}
+                      placeholder="Masukkan username"
+                      className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] bg-white text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="del-auth-password"
+                      className="block text-[12.5px] font-medium text-[#374151] mb-1"
+                    >
+                      Password <span className="text-[#BE123C]">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="del-auth-password"
+                        type={showDeletePassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={deletePassword}
+                        onChange={(e) => {
+                          setDeletePassword(e.target.value);
+                          if (deleteError) setDeleteError('');
+                        }}
+                        placeholder="Masukkan password"
+                        className="w-full h-10 pl-3 pr-10 rounded-lg border border-[#D0D5DD] bg-white text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#0F5132] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowDeletePassword((v) => !v)}
+                        aria-label={showDeletePassword ? 'Sembunyikan password' : 'Lihat password'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                      >
+                        {showDeletePassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {deleteError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 rounded-lg bg-[#FFF1F2] border border-[#FECDD3] text-[12.5px] font-medium text-[#BE123C]"
+                >
+                  {deleteError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-[#F8F9FA] border-t border-[#E4E7EC] flex items-center justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={closeSelectiveDeleteModal}
+                disabled={deletingSelected}
+                className="px-4 py-2 rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F2F4F7] disabled:opacity-50 text-[13px] font-medium text-[#374151] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={deletingSelected}
+                className="px-4 py-2 rounded-lg bg-[#BE123C] hover:bg-[#9F1239] disabled:opacity-60 text-white text-[13px] font-semibold cursor-pointer"
+              >
+                {deletingSelected ? 'Menghapus...' : 'Hapus Data Terpilih'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </>

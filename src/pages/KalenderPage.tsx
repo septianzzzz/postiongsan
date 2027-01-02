@@ -19,7 +19,9 @@ import {
   formatOrderType,
   formatRupiah,
   getTodayIso,
+  shiftIsoDate,
 } from '../utils/format';
+import { resolveEventDateRange } from '../utils/eventStatus';
 
 interface KalenderPageProps {
   calendarEvents: CalendarEventRecord[];
@@ -78,9 +80,18 @@ export function KalenderPage({
   const eventsByDate = useMemo(() => {
     const map = new Map<string, EventRecord[]>();
     for (const evt of events) {
-      const list = map.get(evt.date) || [];
-      list.push(evt);
-      map.set(evt.date, list);
+      const { start, end } = resolveEventDateRange(evt.date, evt.endDate);
+      if (!start) continue;
+      let cursor = start;
+      let guard = 0;
+      while (cursor <= end && guard < 366) {
+        const list = map.get(cursor) || [];
+        list.push(evt);
+        map.set(cursor, list);
+        if (cursor === end) break;
+        cursor = shiftIsoDate(cursor, 1);
+        guard += 1;
+      }
     }
     return map;
   }, [events]);
@@ -425,14 +436,25 @@ export function KalenderPage({
           {selectedEvents.length > 0 && (
             <div className="pt-4 border-t border-[#E4E7EC] space-y-2.5">
               <h4 className="text-[13px] font-semibold text-[#111827]">
-                Event Terjadwal ({selectedEvents.length})
+                Daftar Event ({selectedEvents.length})
               </h4>
               <ul className="space-y-2">
                 {selectedEvents.map((evt) => (
                   <li key={evt.id} className="p-3 rounded-lg bg-[#F8F9FA] border border-[#E4E7EC]">
                     <p className="text-[13.5px] font-semibold text-[#0F5132]">{evt.name}</p>
                     <p className="text-[12px] text-[#4B5563] mt-0.5">
-                      {evt.location || 'Lokasi belum diisi'} · {evt.status}
+                      {evt.location || 'Lokasi belum diisi'} ·{' '}
+                      <span
+                        className={
+                          evt.status === 'Berlangsung'
+                            ? 'text-[#0F5132] font-medium'
+                            : evt.status === 'Terjadwal'
+                              ? 'text-[#B45309] font-medium'
+                              : 'text-[#4B5563] font-medium'
+                        }
+                      >
+                        {evt.status}
+                      </span>
                     </p>
                   </li>
                 ))}

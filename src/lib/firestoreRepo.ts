@@ -15,6 +15,7 @@ import {
   where,
   writeBatch,
   type DocumentData,
+  type DocumentReference,
 } from 'firebase/firestore';
 import { INITIAL_SETTINGS, MODULE_LIST } from '../data/mockData';
 import {
@@ -51,6 +52,8 @@ import type {
 } from '../types';
 import { getTodayIso } from '../utils/format';
 import { buildOrderSlug, doesOrderMatchSlug, slugify } from '../utils/invoiceSlug';
+import { isPosTransaction } from '../utils/orderFilters';
+import { computeEventStatus } from '../utils/eventStatus';
 import {
   INITIAL_CODE_COUNTERS,
   SYSTEM_CODE_PREFIXES,
@@ -535,6 +538,7 @@ export function subscribeWorkspaceData(
       id: String(d.id),
       name: String(d.name || ''),
       date: String(d.date || getTodayIso()),
+      endDate: d.endDate ? String(d.endDate) : undefined,
       location: String(d.location || ''),
       organizer: String(d.organizer || ''),
       targetOrders: Number(d.targetOrders || 0),
@@ -1096,13 +1100,17 @@ export async function deleteCustomerDoc(customerId: string) {
 
 export async function saveEventDoc(uid: string, event: EventRecord, isNew: boolean) {
   const path = `events/${event.id}`;
+  const startDate = event.date || getTodayIso();
+  const rawEndDate = (event.endDate || '').trim();
+  const endDate = rawEndDate && rawEndDate >= startDate ? rawEndDate : startDate;
   const base = {
     name: clampText(event.name, 140),
-    date: event.date || getTodayIso(),
+    date: startDate,
+    endDate,
     location: clampText(event.location, 200),
     organizer: clampText(event.organizer, 120),
     targetOrders: Math.max(0, Math.min(1000000, Number(event.targetOrders) || 0)),
-    status: event.status,
+    status: computeEventStatus(startDate, endDate),
     description: clampText(event.description, 500),
   };
   try {
@@ -1728,6 +1736,143 @@ export async function clearAllWorkspaceData() {
       snap.docs.forEach((d) => batch.delete(d.ref));
       await batch.commit();
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'workspaces');
+  }
+}
+
+export type DeleteDataKey =
+  | 'rekap-harian'
+  | 'rekap-event'
+  | 'rekap-pesanan'
+  | 'rekap-menu'
+  | 'rekap-paket'
+  | 'paket'
+  | 'menu-makanan'
+  | 'pelanggan'
+  | 'lain-bahan'
+  | 'lain-perlengkapan';
+
+async function deleteRefsInChunks(refs: DocumentReference[]): Promise<void> {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    refs.slice(i, i + CHUNK_SIZE).forEach((ref) => batch.delete(ref));
+    await batch.commit();
+  }
+}
+
+export async function deleteSelectedWorkspaceData(
+  keys: DeleteDataKey[],
+  settings: GlobalSettings,
+): Promise<{ totalDeleted: number }> {
+  const keySet = new Set<DeleteDataKey>(keys);
+  if (keySet.size === 0) return { totalDeleted: 0 };
+
+  const refsToDelete = new Map<string, DocumentReference>();
+  const deletedOrderIds = new Set<string>();
+  const wsResetPatch: Record<string, unknown> = {};
+
+  try {
+    const needsOrders =
+      keySet.has('rekap-harian') ||
+      keySet.has('rekap-event') ||
+      keySet.has('rekap-pesanan') ||
+      keySet.has('rekap-menu') ||
+      keySet.has('rekap-paket');
+
+    if (needsOrders) {
+      const ordersSnap = await getDocs(
+        query(collection(db, 'orders'), where('workspaceId', '==', STORE_WORKSPACE_ID), limit(1000)),
+      );
+      let matchedOrders = 0;
+
+      ordersSnap.docs.forEach((d) => {
+        const order = mapOrderDoc(d.data());
+        const items = Array.isArray(order.items) ? order.items : [];
+        const hasMenuItems = items.some((it) => it.itemType !== 'paket' && !it.packageId);
+        const hasPackageItems = items.some((it) => it.itemType === 'paket' || Boolean(it.packageId));
+
+        const shouldDelete =
+          keySet.has('rekap-harian') ||
+          (keySet.has('rekap-event') && Boolean(order.eventId)) ||
+          (keySet.has('rekap-pesanan') && !isPosTransaction(order, settings)) ||
+          (keySet.has('rekap-menu') && hasMenuItems) ||
+          (keySet.has('rekap-paket') && hasPackageItems);
+
+        if (shouldDelete) {
+          refsToDelete.set(`orders/${d.id}`, d.ref);
+          deletedOrderIds.add(d.id);
+          matchedOrders += 1;
+        }
+      });
+
+      if (ordersSnap.size > 0 && matchedOrders === ordersSnap.size) {
+        wsResetPatch.lastOrderSeq = 0;
+      }
+    }
+
+    const directCollections: Array<{ key: DeleteDataKey; colName: string; seqField?: string }> = [
+      { key: 'rekap-event', colName: 'events' },
+      { key: 'paket', colName: 'packages', seqField: 'lastPackageSeq' },
+      { key: 'menu-makanan', colName: 'menuItems', seqField: 'lastMenuSeq' },
+      { key: 'pelanggan', colName: 'customers' },
+      { key: 'lain-bahan', colName: 'ingredients' },
+      { key: 'lain-perlengkapan', colName: 'equipmentNeeds' },
+    ];
+
+    for (const target of directCollections) {
+      if (!keySet.has(target.key)) continue;
+      const snap = await getDocs(
+        query(collection(db, target.colName), where('workspaceId', '==', STORE_WORKSPACE_ID), limit(1000)),
+      );
+      snap.docs.forEach((d) => {
+        refsToDelete.set(`${target.colName}/${d.id}`, d.ref);
+      });
+      if (target.seqField) {
+        wsResetPatch[target.seqField] = 0;
+      }
+    }
+
+    const allRefs = Array.from(refsToDelete.values());
+    if (allRefs.length > 0) {
+      await deleteRefsInChunks(allRefs);
+    }
+
+    // Bebaskan meja yang masih tertaut ke pesanan yang sudah dihapus
+    if (deletedOrderIds.size > 0) {
+      const tablesSnap = await getDocs(
+        query(collection(db, 'tables'), where('workspaceId', '==', STORE_WORKSPACE_ID), limit(500)),
+      );
+      const releaseBatch = writeBatch(db);
+      let releaseCount = 0;
+      tablesSnap.docs.forEach((d) => {
+        const data = d.data();
+        const activeId = typeof data.activeOrderId === 'string' ? data.activeOrderId : '';
+        if (activeId && deletedOrderIds.has(activeId) && data.status !== 'reservasi') {
+          releaseBatch.update(d.ref, {
+            status: 'tersedia',
+            reservedBy: deleteField(),
+            reservedNote: deleteField(),
+            activeOrderId: deleteField(),
+            updatedAt: serverTimestamp(),
+          });
+          releaseCount += 1;
+        }
+      });
+      if (releaseCount > 0) {
+        await releaseBatch.commit();
+      }
+    }
+
+    if (Object.keys(wsResetPatch).length > 0) {
+      await updateDoc(doc(db, 'workspaces', STORE_WORKSPACE_ID), {
+        ...wsResetPatch,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+
+    return { totalDeleted: allRefs.length };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'workspaces');
   }

@@ -133,7 +133,8 @@ export interface Order {
 export interface EventRecord {
   id: string;
   name: string;
-  date: string; // YYYY-MM-DD
+  date: string; // YYYY-MM-DD (Tanggal Mulai)
+  endDate?: string; // YYYY-MM-DD (Tanggal Selesai)
   location: string;
   organizer: string;
   targetOrders: number;

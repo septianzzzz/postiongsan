@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Calendar, Download, MapPin, Plus, X } from 'lucide-react';
 import type { EventRecord, EventStatus, GlobalSettings, Order } from '../types';
-import { downloadCsv, formatOrderType, formatRupiah, formatShortDate, getTodayIso } from '../utils/format';
+import { downloadCsv, formatOrderType, formatRupiah, getTodayIso } from '../utils/format';
+import { computeEventStatus, formatEventDateRange, getEventStatusHint } from '../utils/eventStatus';
 import { downloadRekapEventDetailPdf } from '../utils/rekapPdf';
 
 interface RekapEventPageProps {
@@ -9,7 +10,7 @@ interface RekapEventPageProps {
   orders: Order[];
   settings: GlobalSettings;
   onCreateEvent: (event: EventRecord) => void;
-  onUpdateEventStatus: (eventId: string, status: EventStatus) => void;
+  onUpdateEventStatus?: (eventId: string, status: EventStatus) => void;
   onOpenReceipt: (order: Order) => void;
   onOpenInvoice: (order: Order) => void;
 }
@@ -25,7 +26,6 @@ export function RekapEventPage({
   orders,
   settings,
   onCreateEvent,
-  onUpdateEventStatus,
   onOpenReceipt,
   onOpenInvoice,
 }: RekapEventPageProps) {
@@ -36,6 +36,7 @@ export function RekapEventPage({
   // Add event form
   const [name, setName] = useState('');
   const [date, setDate] = useState(getTodayIso());
+  const [endDate, setEndDate] = useState(getTodayIso());
   const [location, setLocation] = useState('');
   const [organizer, setOrganizer] = useState('');
   const [targetOrders, setTargetOrders] = useState(String(settings.defaultEventTargetOrders));
@@ -99,21 +100,30 @@ export function RekapEventPage({
       setFormError('Lokasi event wajib diisi sesuai pengaturan event.');
       return;
     }
+    const startDate = date || getTodayIso();
+    const finalEndDate = endDate || startDate;
+    if (finalEndDate < startDate) {
+      setFormError('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+      return;
+    }
     setFormError('');
     const newEvt: EventRecord = {
       id: `evt-${Date.now()}`,
       name: name.trim(),
-      date: date || getTodayIso(),
+      date: startDate,
+      endDate: finalEndDate,
       location: location.trim() || 'Lokasi belum ditentukan',
       organizer: organizer.trim() || 'Internal',
       targetOrders: Math.max(1, Number(targetOrders) || settings.defaultEventTargetOrders),
-      status: settings.defaultEventStatus,
+      status: computeEventStatus(startDate, finalEndDate),
       description: description.trim(),
     };
     onCreateEvent(newEvt);
     setSelectedEventId(newEvt.id);
     setModalOpen(false);
     setName('');
+    setDate(getTodayIso());
+    setEndDate(getTodayIso());
     setLocation('');
     setOrganizer('');
     setTargetOrders(String(settings.defaultEventTargetOrders));
@@ -217,8 +227,8 @@ export function RekapEventPage({
                       <p className="font-semibold text-[#111827]">{event.name}</p>
                       <p className="text-[12px] text-[#6B7280] mt-0.5">{event.organizer}</p>
                     </td>
-                    <td className="py-3.5 px-4 tabular-nums text-[#4B5563]">
-                      {formatShortDate(event.date)}
+                    <td className="py-3.5 px-4 tabular-nums text-[#4B5563] whitespace-nowrap">
+                      {formatEventDateRange(event.date, event.endDate)}
                     </td>
                     <td className="py-3.5 px-4 text-[#4B5563]">{event.location}</td>
                     <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#111827]">
@@ -227,17 +237,13 @@ export function RekapEventPage({
                     <td className="py-3.5 px-4 text-right font-mono tabular-nums font-medium text-[#111827]">
                       {formatRupiah(revenue)}
                     </td>
-                    <td className="py-3.5 px-5" onClick={(e) => e.stopPropagation()}>
-                      <select
-                        value={event.status}
-                        aria-label={`Status ${event.name}`}
-                        onChange={(e) => onUpdateEventStatus(event.id, e.target.value as EventStatus)}
-                        className={`bg-transparent border border-[#E4E7EC] rounded-md px-2.5 py-1 text-[12.5px] focus:border-[#0F5132] focus:outline-none cursor-pointer ${EVENT_STATUS_TEXT[event.status]}`}
+                    <td className="py-3.5 px-5">
+                      <span
+                        title={getEventStatusHint(event.date, event.endDate)}
+                        className={`inline-block text-[13px] ${EVENT_STATUS_TEXT[event.status]}`}
                       >
-                        <option value="Terjadwal">Terjadwal</option>
-                        <option value="Berlangsung">Berlangsung</option>
-                        <option value="Selesai">Selesai</option>
-                      </select>
+                        {event.status}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -258,7 +264,7 @@ export function RekapEventPage({
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[#6B7280] mt-1">
                 <span className="inline-flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5" />
-                  {formatShortDate(selectedDetail.event.date)}
+                  {formatEventDateRange(selectedDetail.event.date, selectedDetail.event.endDate)}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <MapPin className="w-3.5 h-3.5" />
@@ -410,16 +416,37 @@ export function RekapEventPage({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="evt-date" className="block text-[13px] font-medium text-[#374151] mb-1">
-                    Tanggal
+                    Tanggal Mulai
                   </label>
                   <input
                     id="evt-date"
                     type="date"
                     value={date}
-                    onChange={(e) => setDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setDate(nextStart);
+                      if (nextStart && (!endDate || endDate < nextStart)) {
+                        setEndDate(nextStart);
+                      }
+                    }}
                     className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[14px] tabular-nums focus:border-[#0F5132] focus:outline-none"
                   />
                 </div>
+                <div>
+                  <label htmlFor="evt-end-date" className="block text-[13px] font-medium text-[#374151] mb-1">
+                    Tanggal Selesai
+                  </label>
+                  <input
+                    id="evt-end-date"
+                    type="date"
+                    min={date || undefined}
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] text-[14px] tabular-nums focus:border-[#0F5132] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="evt-target" className="block text-[13px] font-medium text-[#374151] mb-1">
                     Target Pesanan
@@ -433,7 +460,22 @@ export function RekapEventPage({
                     className="w-full h-10 px-3 rounded-lg border border-[#D0D5DD] font-mono tabular-nums text-[14px] focus:border-[#0F5132] focus:outline-none"
                   />
                 </div>
+                <div>
+                  <label htmlFor="evt-status-auto" className="block text-[13px] font-medium text-[#374151] mb-1">
+                    Status <span className="text-[11px] font-normal text-[#6B7280]">(Otomatis)</span>
+                  </label>
+                  <div
+                    id="evt-status-auto"
+                    aria-readonly="true"
+                    className={`w-full h-10 px-3 rounded-lg border border-[#E4E7EC] bg-[#F8F9FA] flex items-center text-[13.5px] ${EVENT_STATUS_TEXT[computeEventStatus(date || getTodayIso(), endDate || date || getTodayIso())]}`}
+                  >
+                    {computeEventStatus(date || getTodayIso(), endDate || date || getTodayIso())}
+                  </div>
+                </div>
               </div>
+              <p className="text-[12px] text-[#6B7280] -mt-2">
+                {getEventStatusHint(date || getTodayIso(), endDate || date || getTodayIso())}
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="evt-loc" className="block text-[13px] font-medium text-[#374151] mb-1">

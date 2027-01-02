@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CalendarEventRecord,
   Category,
@@ -56,11 +56,13 @@ import {
   deleteMenuItemDoc,
   deletePackageDoc,
   deleteRoleDoc,
+  deleteSelectedWorkspaceData,
   deleteStaffMemberDoc,
   deleteStaffUserDoc,
   deleteTableDoc,
   ensureAdminAndWorkspace,
   importWorkspaceSnapshot,
+  type DeleteDataKey,
   saveCalendarEventDoc,
   saveCategoryDoc,
   saveCustomerDoc,
@@ -86,6 +88,7 @@ import {
 } from './lib/firestoreRepo';
 import { formatShortDate, getTodayIso } from './utils/format';
 import { isOrderBlockingNow, normalizeTableNumber } from './utils/tableStatus';
+import { applyAutoEventStatus, computeEventStatus } from './utils/eventStatus';
 import {
   buildOrderSlug,
   doesOrderMatchSlug,
@@ -199,6 +202,8 @@ export default function App() {
   const [packages, setPackages] = useState<PackageRecord[]>(INITIAL_PACKAGES);
   const [tables, setTables] = useState<TableRecord[]>(INITIAL_TABLES);
   const [events, setEvents] = useState<EventRecord[]>(INITIAL_EVENTS);
+  const [todayIso, setTodayIso] = useState<string>(() => getTodayIso());
+  const syncedEventStatusKeysRef = useRef<Set<string>>(new Set());
   const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
   const [roles, setRoles] = useState<RoleDefinition[]>(INITIAL_ROLES);
   const [users, setUsers] = useState<UserAccount[]>(INITIAL_USERS);
@@ -270,6 +275,34 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(null), 3600);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  // Deteksi pergantian hari lokal agar status event otomatis berubah saat memasuki/melewati tanggal event
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const next = getTodayIso();
+      setTodayIso((prev) => (prev === next ? prev : next));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const effectiveEvents = useMemo(
+    () => events.map((evt) => applyAutoEventStatus(evt, todayIso)),
+    [events, todayIso],
+  );
+
+  // Sinkronkan status event yang belum sesuai tanggal ke Cloud Firestore sekali saja per perubahan
+  useEffect(() => {
+    for (const evt of events) {
+      const nextStatus = computeEventStatus(evt.date, evt.endDate, todayIso);
+      if (evt.status === nextStatus) continue;
+      const syncKey = `${evt.id}:${evt.date}:${evt.endDate || ''}:${nextStatus}`;
+      if (syncedEventStatusKeysRef.current.has(syncKey)) continue;
+      syncedEventStatusKeysRef.current.add(syncKey);
+      updateEventStatusDoc(evt.id, nextStatus).catch((err) => {
+        console.error('Gagal menyinkronkan status event otomatis:', err);
+      });
+    }
+  }, [events, todayIso]);
 
   useEffect(() => {
     let cancelled = false;
@@ -520,7 +553,7 @@ export default function App() {
           orderId={publicInvoiceOrderId}
           loading={fetchingPublicOrder && !activeOrder}
           settings={settings}
-          events={events}
+          events={effectiveEvents}
           packages={packages}
         />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
@@ -650,23 +683,42 @@ export default function App() {
   // Events handlers
   const handleCreateEvent = (event: EventRecord) => {
     if (!requireDatabaseConnection()) return;
-    runFirestoreAction(saveEventDoc(uid, event, true), `Event "${event.name}" disimpan ke database.`);
+    const normalized: EventRecord = {
+      ...event,
+      endDate: event.endDate && event.endDate >= event.date ? event.endDate : event.date,
+      status: computeEventStatus(event.date, event.endDate, todayIso),
+    };
+    runFirestoreAction(
+      saveEventDoc(uid, normalized, true),
+      `Event "${normalized.name}" disimpan dengan status ${normalized.status}.`,
+    );
   };
 
   const handleUpdateEventStatus = (eventId: string, status: EventStatus) => {
     if (!requireDatabaseConnection()) return;
+    const target = events.find((e) => e.id === eventId);
+    const enforced = target
+      ? computeEventStatus(target.date, target.endDate, todayIso)
+      : status;
     runFirestoreAction(
-      updateEventStatusDoc(eventId, status),
-      `Status event diperbarui menjadi ${status}.`,
+      updateEventStatusDoc(eventId, enforced),
+      `Status event diselaraskan otomatis menjadi ${enforced}.`,
       'info',
     );
   };
 
   const handleSaveEvent = (event: EventRecord, isNew: boolean) => {
     if (!requireDatabaseConnection()) return;
+    const normalized: EventRecord = {
+      ...event,
+      endDate: event.endDate && event.endDate >= event.date ? event.endDate : event.date,
+      status: computeEventStatus(event.date, event.endDate, todayIso),
+    };
     runFirestoreAction(
-      saveEventDoc(uid, event, isNew),
-      isNew ? `Event "${event.name}" disimpan ke database.` : `Event "${event.name}" diperbarui.`,
+      saveEventDoc(uid, normalized, isNew),
+      isNew
+        ? `Event "${normalized.name}" disimpan dengan status ${normalized.status}.`
+        : `Event "${normalized.name}" diperbarui (status: ${normalized.status}).`,
     );
   };
 
@@ -960,6 +1012,21 @@ export default function App() {
       importWorkspaceSnapshot(uid, payload),
       'Data backup JSON berhasil diimpor ke database.',
     );
+  };
+
+  const handleDeleteSelectedData = async (
+    keys: DeleteDataKey[],
+    authorizedByName: string,
+  ): Promise<{ totalDeleted: number }> => {
+    if (!requireDatabaseConnection()) {
+      throw new Error('Koneksi database belum aktif.');
+    }
+    const result = await deleteSelectedWorkspaceData(keys, settings);
+    showToast(
+      `${result.totalDeleted} rekord data terpilih berhasil dihapus (otorisasi: ${authorizedByName}).`,
+      'info',
+    );
+    return result;
   };
 
   // Customers handlers
@@ -1266,7 +1333,7 @@ export default function App() {
               categories={categories}
               menuItems={menuItems}
               packages={packages}
-              events={events}
+              events={effectiveEvents}
               customers={customers}
               tables={tables}
               orders={orders}
@@ -1288,7 +1355,7 @@ export default function App() {
               menuItems={menuItems}
               packages={packages}
               categories={categories}
-              events={events}
+              events={effectiveEvents}
               customers={customers}
               tables={tables}
               orders={orders}
@@ -1311,7 +1378,7 @@ export default function App() {
 
           {activeRoute === 'rekap-event' && (
             <RekapEventPage
-              events={events}
+              events={effectiveEvents}
               orders={orders}
               settings={settings}
               onCreateEvent={handleCreateEvent}
@@ -1324,7 +1391,7 @@ export default function App() {
           {activeRoute === 'rekap-pesanan' && (
             <RekapPesananPage
               orders={orders}
-              events={events}
+              events={effectiveEvents}
               settings={settings}
               onUpdatePaymentStatus={handleUpdateOrderPaymentStatus}
               onOpenReceipt={setReceiptOrder}
@@ -1386,6 +1453,9 @@ export default function App() {
           {activeRoute === 'lain-bahan' && (
             <BahanPage
               ingredients={ingredients}
+              orders={orders}
+              menuItems={menuItems}
+              packages={packages}
               settings={settings}
               onSaveIngredient={handleSaveIngredient}
               onDeleteIngredient={(id) => void handleDeleteIngredient(id)}
@@ -1395,7 +1465,7 @@ export default function App() {
           {activeRoute === 'lain-kalender' && (
             <KalenderPage
               calendarEvents={calendarEvents}
-              events={events}
+              events={effectiveEvents}
               orders={orders}
               onSaveCalendarEvent={handleSaveCalendarEvent}
               onDeleteCalendarEvent={(id) => void handleDeleteCalendarEvent(id)}
@@ -1461,7 +1531,7 @@ export default function App() {
           {activeRoute === 'pengaturan-event' && (
             <PengaturanEventPage
               settings={settings}
-              events={events}
+              events={effectiveEvents}
               orders={orders}
               onSaveSettings={(next) =>
                 handleSaveSettings(next, 'Pengaturan event berhasil disimpan.')
@@ -1547,7 +1617,7 @@ export default function App() {
                 menuItems,
                 packages,
                 tables,
-                events,
+                events: effectiveEvents,
                 orders,
                 customers,
                 roles,
@@ -1562,6 +1632,7 @@ export default function App() {
                 handleSaveSettings(next, 'Pengaturan database dan storage berhasil disimpan.')
               }
               onImportData={handleImportData}
+              onDeleteSelectedData={handleDeleteSelectedData}
               onResetDefault={handleResetDefault}
             />
           )}
@@ -1571,7 +1642,7 @@ export default function App() {
       <ReceiptModal
         order={receiptOrder}
         settings={settings}
-        events={events}
+        events={effectiveEvents}
         packages={packages}
         onClose={() => setReceiptOrder(null)}
         onSwitchToInvoice={(order) => {
@@ -1583,7 +1654,7 @@ export default function App() {
       <InvoiceModal
         order={invoiceOrder}
         settings={settings}
-        events={events}
+        events={effectiveEvents}
         packages={packages}
         onClose={() => setInvoiceOrder(null)}
         onSwitchToReceipt={(order) => {
